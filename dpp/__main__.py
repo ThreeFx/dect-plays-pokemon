@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import socket
 import time
 import urllib.error
@@ -15,9 +16,10 @@ from .emulator import Emulator
 from .firered import DEMO_STATS, read_badge_icons, read_mon_icon, read_stats
 from .gui import Frame
 from .input import InputQueue
+from .phone import Phone
 from .sync import Server, Uplink
 
-# Keyboard stand-ins for the phone keys, until the phone part exists.
+# Keyboard stand-ins for the phone keys, for playing without a phone.
 _PHONE_KEYS = {getattr(pygame, f"K_{d}"): str(d) for d in range(1, 10)}
 _PHONE_KEYS |= {getattr(pygame, f"K_KP{d}"): str(d) for d in range(1, 10)}
 
@@ -78,6 +80,15 @@ def main() -> None:
     )
     parser.add_argument("--upload-interval", type=float, default=10, help="minutes between uploads to the server")
     parser.add_argument("--name", default=socket.gethostname(), help="what the server's admin page calls this client")
+    parser.add_argument(
+        "--sip-account",
+        default=os.environ.get("DPP_SIP_ACCOUNT"),
+        metavar="ACCOUNT",
+        help="take the hotline's calls with this baresip account, e.g. '<sip:7653@example.org>;auth_pass=SECRET' "
+        "(default: $DPP_SIP_ACCOUNT, which keeps the password out of the process list)",
+    )
+    parser.add_argument("--sip-listen", metavar="ADDR:PORT", help="where baresip listens for SIP (default: its own)")
+    parser.add_argument("--net-interface", metavar="NAME|IP", help="the only network interface baresip uses")
     parser.add_argument("--demo-stats", action="store_true", help="show made-up badges and party (layout preview)")
     parser.add_argument("--screenshot", type=Path, help="run --frames frames unthrottled, save the window as PNG, exit")
     parser.add_argument("--frames", type=int, default=2400)
@@ -116,11 +127,21 @@ def main() -> None:
             print(f"continuing from server snapshot {start_snapshot}, frame {emu.frame}")
         uplink = Uplink(server, emu, parent=start_snapshot)
 
+    phone = None
+    if args.sip_account:
+        phone = Phone(inputs.press_phone_key, args.sip_account, args.data / "baresip", args.sip_listen, args.net_interface)
+        try:
+            phone.start()
+        except FileNotFoundError as error:
+            raise SystemExit(str(error))
+
     clock = pygame.time.Clock()
     next_upload = time.monotonic() + args.upload_interval * 60
     while True:
         for event in pygame.event.get():
             if _quit_requested(event):
+                if phone:
+                    phone.stop()
                 if uplink:
                     uplink.upload()
                     if not server.flush(_FINAL_UPLOAD_SECONDS):

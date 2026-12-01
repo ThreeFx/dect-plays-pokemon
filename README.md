@@ -2,17 +2,18 @@
 
 Pokémon FireRed on a beamer, played by calling a phone number. See
 [requirements.md](requirements.md) for the plan. This repository contains the
-client (emulator and window) and the server that keeps its snapshots; the
-phone side does not exist yet.
+client (emulator, window and the phone line) and the server that keeps its
+snapshots.
 
 ## Setup
 
-Needs `git`, `cmake`, a C compiler, the Python headers (`python3-dev`) and
-[uv](https://docs.astral.sh/uv/).
+Needs `git`, `cmake`, a C compiler, the Python headers (`python3-dev`), the
+OpenSSL headers (`libssl-dev`) and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-uv sync                    # Python dependencies into .venv
-./scripts/build_mgba.sh    # mGBA 0.10.5 + its Python bindings into vendor/
+uv sync                       # Python dependencies into .venv
+./scripts/build_mgba.sh       # mGBA 0.10.5 + its Python bindings into vendor/
+./scripts/build_baresip.sh    # the SIP client baresip 4.13.0 into vendor/ (only for the phone)
 ```
 
 Put the ROM (US FireRed 1.0 or 1.1, game code `BPRE`) at `pokemon-firered.gba`. ROMs
@@ -29,12 +30,43 @@ uv run --extra server pytest
 
 | Key | Action |
 |---|---|
-| `1`–`9` | the phone keys (stand-in until the phone part exists) |
+| `1`–`9` | the phone keys (stand-ins for callers' keys) |
 | `Esc` | quit |
 
 The client keeps nothing but the game's own cartridge save
 (`data/firered.sav`) on disk. Progress is kept by the [server](#server); a
 state downloaded from its page can be loaded with `--state`.
+
+## Phone
+
+```sh
+export DPP_SIP_ACCOUNT='<sip:7653@sip.example.org>;auth_pass=SECRET'
+uv run python -m dpp --state data/start.state.z
+```
+
+With a SIP account (`--sip-account` or, to keep the password out of the
+process list, `DPP_SIP_ACCOUNT`), the client starts
+`vendor/baresip-build/baresip`, which registers the account and answers every
+call at once. Each key a caller presses is queued like the keyboard's: `2` `4`
+`6` `8` move, `5` is A, `1` is B, `7` SELECT, `9` START. Any number of callers
+can play at the same time (up to 16 calls). The account is a line of baresip's
+`accounts` file: the SIP address in `<>`, then `;`-separated parameters such as
+`auth_user=`, `auth_pass=`, `outbound="sip:proxy;transport=tcp"` or
+`regint=0` (do not register); `answermode=auto` is always added.
+
+baresip's configuration is written to `data/baresip/` at every start. Its
+output, and a line for every call that connects or ends, go to the client's
+console. `--sip-listen ADDR:PORT` sets where baresip listens for SIP,
+`--net-interface NAME|IP` the network interface it uses. If baresip exits, it
+is restarted after 5 seconds; if the client dies, baresip goes with it.
+
+`uv run python -m dpp.phone` runs only the phone part and prints the keys
+callers press. `tests/test_phone.py` checks the whole path with a second
+baresip that calls the first one over the loopback interface and presses keys.
+
+Keys are expected as RFC 2833 telephone-events or SIP INFO, which is how phone
+networks normally send them; tones that are only audible in the audio are not
+recognised. Callers hear silence.
 
 ## Skipping the intro
 
@@ -128,13 +160,15 @@ On the Pi:
 | File | What it does |
 |---|---|
 | `dpp/emulator.py` | One GBA: step a frame with a key mask, read memory, save and load state |
-| `dpp/input.py` | Buttons, the phone-key bindings, and the press queue the phone part will feed |
+| `dpp/input.py` | Buttons, the phone-key bindings, and the press queue that keyboard and phone feed |
+| `dpp/phone.py` | Runs baresip, answers calls, turns callers' keys into presses |
 | `dpp/firered.py` | Reads badges and party out of the game's RAM, and badge and Pokémon icons out of the ROM |
 | `dpp/gui.py` | The window: game screen, phone number, key bindings, party, badges |
 | `dpp/start_state.py` | Generates the state the event starts from |
 | `dpp/sync.py` | Client side of the server protocol: approval, input log, uploads |
 | `dpp/server/` | The server: client API, admin page, database |
 | `patches/` | Changes applied to the mGBA source before building |
+| `scripts/build_baresip.sh` | Builds baresip and libre into `vendor/` |
 | `scripts/make_pi_image.sh`, `pi/` | Builds the Raspberry Pi SD card image |
 
 Sending input from Python:

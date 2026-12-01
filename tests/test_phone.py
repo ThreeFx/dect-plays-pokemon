@@ -1,0 +1,128 @@
+import subprocess
+import threading
+import time
+
+import pytest
+
+from dpp.input import Button, InputQueue
+from dpp.phone import BARESIP, Control, Phone, account_line, free_port, split_netstrings, write_config
+
+
+def test_split_netstrings_keeps_incomplete_rest():
+    items, rest = split_netstrings(b'2:{},5:hello,3:ab')
+    assert items == [b"{}", b"hello"]
+    assert rest == b"3:ab"
+    items, rest = split_netstrings(rest + b"c,")
+    assert items == [b"abc"]
+    assert rest == b""
+
+
+def test_split_netstrings_rejects_garbage():
+    with pytest.raises(ValueError):
+        split_netstrings(b"x:abc,")
+    with pytest.raises(ValueError):
+        split_netstrings(b"3:abcd")
+
+
+def test_account_line_always_answers_automatically():
+    assert account_line("<sip:7653@example.org>;auth_pass=pw") == "<sip:7653@example.org>;auth_pass=pw;answermode=auto"
+    assert account_line("<sip:7653@example.org>;answermode=manual;regint=60") == (
+        "<sip:7653@example.org>;regint=60;answermode=auto"
+    )
+
+
+def _event(kind, call="c1", param=None, peer="sip:2342@example.org"):
+    return {"event": True, "class": "call", "type": kind, "id": call, "peeruri": peer, "param": param}
+
+
+def test_events_become_keys_and_calls_are_counted(tmp_path):
+    keys = []
+    phone = Phone(keys.append, "<sip:dpp@example.org>", tmp_path)
+    phone.handle(_event("CALL_INCOMING", param="sip:2342@example.org"))
+    phone.handle(_event("CALL_ESTABLISHED"))
+    phone.handle(_event("CALL_ESTABLISHED", call="c2", peer="sip:4223@example.org"))
+    assert phone.callers == 2
+    phone.handle(_event("CALL_DTMF_START", param="5"))
+    phone.handle(_event("CALL_DTMF_END"))
+    phone.handle(_event("CALL_DTMF_START", call="c2", param="2"))
+    phone.handle({"response": True, "ok": True, "data": "", "token": "x"})
+    assert keys == ["5", "2"]
+    phone.handle(_event("CALL_CLOSED", param="Connection reset by peer"))
+    assert phone.callers == 1
+    phone.handle(_event("CALL_CLOSED", call="never-answered", param="Busy"))
+    assert phone.callers == 1
+
+
+def _wait_for(condition, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+class _Caller:
+    """A second baresip that calls the hotline and presses keys, like a phone would."""
+
+    def __init__(self, directory, name):
+        self.port = free_port()
+        ctrl_port = free_port()
+        write_config(directory, f"<sip:{name}@127.0.0.1:{self.port}>;regint=0", f"127.0.0.1:{self.port}", ctrl_port,
+                     net_interface="127.0.0.1")
+        self.process = subprocess.Popen([str(BARESIP), "-f", str(directory)], stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.control = Control(ctrl_port)
+        self.established = threading.Event()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for message in self.control.messages():
+            if message.get("type") == "CALL_ESTABLISHED":
+                self.established.set()
+
+    def close(self):
+        self.control.close()
+        self.process.terminate()
+        self.process.wait(timeout=5)
+
+
+@pytest.mark.skipif(not BARESIP.exists(), reason="no baresip (run scripts/build_baresip.sh)")
+def test_calls_are_answered_and_keys_reach_the_input_queue(tmp_path):
+    inputs = InputQueue()
+    pressed = []
+
+    def on_key(key):
+        pressed.append(key)
+        inputs.press_phone_key(key)
+
+    port = free_port()
+    phone = Phone(on_key, f"<sip:dpp@127.0.0.1:{port}>;regint=0", tmp_path / "hotline", f"127.0.0.1:{port}",
+                  net_interface="127.0.0.1")
+    phone.start()
+    callers = [_Caller(tmp_path / f"caller{n}", f"caller{n}") for n in range(2)]
+    try:
+        for caller in callers:
+            caller.control.command("dial", f"sip:dpp@127.0.0.1:{port}")
+        assert all(caller.established.wait(10) for caller in callers), "the hotline did not answer"
+        assert _wait_for(lambda: phone.callers == 2)
+
+        callers[0].control.command("sndcode", "5")
+        assert _wait_for(lambda: pressed == ["5"])
+        callers[1].control.command("sndcode", "2")
+        assert _wait_for(lambda: pressed == ["5", "2"])
+        callers[0].control.command("sndcode", "3")  # unbound: reported, but no button
+        assert _wait_for(lambda: len(pressed) == 3)
+
+        mask = Button(0)
+        for _ in range(60):
+            mask |= inputs.next_frame()
+        assert mask == Button.A | Button.UP
+
+        callers[0].control.command("hangup")
+        assert _wait_for(lambda: phone.callers == 1)
+    finally:
+        for caller in callers:
+            caller.close()
+        phone.stop()
+    assert phone.callers == 0

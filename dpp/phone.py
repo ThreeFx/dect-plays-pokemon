@@ -1,0 +1,272 @@
+"""The hotline: a baresip child process takes every call, and each key a caller presses becomes a phone-key press.
+
+baresip (built by scripts/build_baresip.sh) registers the SIP account, answers incoming calls by itself and
+reports what happens on its JSON control socket (the ctrl_tcp module, netstring framed). A background thread
+reads those events; a CALL_DTMF_START event carries the key in "param" and the call in "id".
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import wave
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+BARESIP = Path(__file__).resolve().parent.parent / "vendor" / "baresip-build" / "baresip"
+
+RESTART_SECONDS = 5  # wait before restarting a baresip that exited
+CONNECT_SECONDS = 10  # how long a freshly started baresip may take to open its control socket
+
+
+def account_line(account: str) -> str:
+    """The accounts-file line for a baresip account, e.g. '<sip:7653@example.org>;auth_pass=secret'.
+
+    Incoming calls are always answered at once, whatever the account says.
+    """
+    params = [p for p in account.strip().split(";") if not p.strip().startswith("answermode=")]
+    return ";".join([*params, "answermode=auto"])
+
+
+def write_config(
+    directory: Path, account: str, sip_listen: str | None, ctrl_port: int, net_interface: str | None = None
+) -> None:
+    """Write a baresip configuration directory (config, accounts, silence.wav) for `baresip -f directory`."""
+    directory.mkdir(parents=True, exist_ok=True)
+    # baresip ends a call when it has no audio source, so it plays a moment of silence; at the end of the file
+    # the call simply goes on. What callers send is written nowhere.
+    silence = directory / "silence.wav"
+    with wave.open(str(silence), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(8000)
+        out.writeframes(bytes(1600))
+    lines = [
+        f"ctrl_tcp_listen 127.0.0.1:{ctrl_port}",
+        f"audio_source aufile,{silence}",
+        "audio_player aufile,/dev/null",
+        "call_max_calls 16",
+        # By default baresip puts the other calls on hold when it answers one; held callers' keys never arrive.
+        "call_hold_other_calls no",
+        "statmode_default off",  # no call status line every second on the console
+        "module g711.so",
+        "module aufile.so",
+        "module_app account.so",
+        "module_app menu.so",
+        "module_app ctrl_tcp.so",
+    ]
+    if sip_listen:
+        lines.append(f"sip_listen {sip_listen}")
+    if net_interface:
+        # An interface name or an IP address; baresip ignores loopback addresses unless named here.
+        lines.append(f"net_interface {net_interface}")
+    (directory / "config").write_text("\n".join(lines) + "\n")
+    accounts = directory / "accounts"
+    accounts.touch(mode=0o600)  # may hold the SIP password
+    accounts.chmod(0o600)
+    accounts.write_text(account_line(account) + "\n")
+
+
+def free_port() -> int:
+    """A TCP port on localhost that is free right now."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def split_netstrings(buffer: bytes) -> tuple[list[bytes], bytes]:
+    """Split complete netstrings ('5:hello,') off the front of buffer; returns them and the incomplete rest."""
+    items = []
+    while True:
+        length, colon, rest = buffer.partition(b":")
+        if not colon:
+            return items, buffer
+        if not length.isdigit():
+            raise ValueError(f"not a netstring: {buffer[:20]!r}")
+        size = int(length)
+        if len(rest) < size + 1:
+            return items, buffer
+        if rest[size : size + 1] != b",":
+            raise ValueError(f"netstring without trailing comma: {buffer[:20]!r}")
+        items.append(rest[:size])
+        buffer = rest[size + 1 :]
+
+
+class Control:
+    """One connection to baresip's ctrl_tcp socket: send commands, read events and responses."""
+
+    def __init__(self, port: int, timeout: float = CONNECT_SECONDS):
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                self._sock = socket.create_connection(("127.0.0.1", port), timeout=1)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+        self._sock.settimeout(None)
+        self._lock = threading.Lock()
+
+    def command(self, name: str, params: str = "") -> None:
+        """Send a command, e.g. command("dial", "sip:7653@example.org"); its response arrives among messages()."""
+        data = json.dumps({"command": name, "params": params, "token": name}).encode()
+        with self._lock:
+            self._sock.sendall(b"%d:%s," % (len(data), data))
+
+    def messages(self) -> Iterator[dict]:
+        """Every event and command response, until the connection closes."""
+        buffer = b""
+        while True:
+            try:
+                data = self._sock.recv(65536)
+            except OSError:
+                return
+            if not data:
+                return
+            items, buffer = split_netstrings(buffer + data)
+            for item in items:
+                yield json.loads(item)
+
+    def close(self) -> None:
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self._sock.close()
+
+
+class Phone:
+    """Runs baresip for one SIP account and turns the keys callers press into on_key(key) calls.
+
+    on_key is called on a background thread with "0"-"9", "*", "#" or "A"-"D".
+    """
+
+    def __init__(
+        self,
+        on_key: Callable[[str], object],
+        account: str,
+        directory: Path,
+        sip_listen: str | None = None,
+        net_interface: str | None = None,
+        binary: Path = BARESIP,
+    ):
+        self._on_key = on_key
+        self._account = account
+        self._directory = directory
+        self._sip_listen = sip_listen
+        self._net_interface = net_interface
+        self._binary = binary
+        self._calls: dict[str, str] = {}  # call id -> caller's SIP URI, for every answered call
+        self._lock = threading.Lock()
+        self._stopping = threading.Event()
+        self._process: subprocess.Popen | None = None
+        self._control: Control | None = None
+        self._thread: threading.Thread | None = None
+
+    @property
+    def callers(self) -> int:
+        """How many calls are connected right now."""
+        with self._lock:
+            return len(self._calls)
+
+    def start(self) -> None:
+        if not self._binary.exists():
+            raise FileNotFoundError(f"no baresip at {self._binary}; run scripts/build_baresip.sh")
+        self._thread = threading.Thread(target=self._run, name="phone", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stopping.set()
+        if self._process and self._process.poll() is None:
+            self._process.terminate()
+        if self._control:
+            self._control.close()
+        if self._thread:
+            self._thread.join(timeout=5)
+        if self._process:
+            try:
+                self._process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+
+    def handle(self, message: dict) -> None:
+        """Act on one message from baresip's control socket."""
+        if not message.get("event"):
+            if message.get("response") and not message.get("ok"):
+                print(f"phone: command {message.get('token')} failed: {message.get('data', '').strip()}")
+            return
+        kind, call, peer, param = message.get("type"), message.get("id"), message.get("peeruri"), message.get("param")
+        if kind == "CALL_DTMF_START" and param:
+            self._on_key(param)
+        elif kind == "CALL_ESTABLISHED" and call:
+            with self._lock:
+                self._calls[call] = peer or ""
+            print(f"phone: call from {peer} connected ({self.callers} on the line)")
+        elif kind == "CALL_CLOSED" and call:
+            with self._lock:
+                answered = self._calls.pop(call, None) is not None
+            if answered:
+                print(f"phone: call from {peer} ended: {param} ({self.callers} on the line)")
+        elif kind in ("REGISTER_OK", "REGISTER_FAIL"):
+            print(f"phone: {message.get('accountaor')} {kind.lower().replace('_', ' ')}: {param or ''}".rstrip())
+
+    def _run(self) -> None:
+        while not self._stopping.is_set():
+            ctrl_port = free_port()
+            write_config(self._directory, self._account, self._sip_listen, ctrl_port, self._net_interface)
+            command = [str(self._binary), "-f", str(self._directory)]
+            if shutil.which("setpriv"):
+                # Linux ends baresip when this thread goes, even if the client is killed outright; otherwise an
+                # orphaned baresip would keep the SIP port, and the restarted client's baresip could not listen.
+                command = ["setpriv", "--pdeathsig", "TERM", *command]
+            self._process = subprocess.Popen(command, stdin=subprocess.DEVNULL, cwd=self._directory)
+            try:
+                self._control = Control(ctrl_port)
+                for message in self._control.messages():
+                    self.handle(message)
+            except OSError as error:
+                if not self._stopping.is_set():
+                    print(f"phone: no connection to baresip: {error}")
+            finally:
+                if self._control:
+                    self._control.close()
+                if self._process.poll() is None:
+                    self._process.terminate()
+                code = self._process.wait()
+                with self._lock:
+                    self._calls.clear()
+            if not self._stopping.wait(RESTART_SECONDS):
+                print(f"phone: baresip exited ({code}), restarting")
+
+
+def main() -> None:
+    """Run only the phone part and print the keys callers press: python -m dpp.phone ACCOUNT"""
+    import argparse
+
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("account", nargs="?", default=os.environ.get("DPP_SIP_ACCOUNT"))
+    parser.add_argument("--sip-listen")
+    parser.add_argument("--net-interface")
+    parser.add_argument("--data", type=Path, default=Path("data"))
+    args = parser.parse_args()
+    if not args.account:
+        parser.error("give a SIP account or set DPP_SIP_ACCOUNT")
+    phone = Phone(lambda key: print(f"key {key}"), args.account, args.data / "baresip", args.sip_listen, args.net_interface)
+    phone.start()
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        phone.stop()
+
+
+if __name__ == "__main__":
+    main()
