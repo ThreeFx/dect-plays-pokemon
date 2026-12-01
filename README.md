@@ -54,6 +54,13 @@ can play at the same time (up to 16 calls). The account is a line of baresip's
 `auth_user=`, `auth_pass=`, `outbound="sip:proxy;transport=tcp"` or
 `regint=0` (do not register); `answermode=auto` is always added.
 
+For SIP over TLS, put `transport=tls` inside the `<>`, with the port if the
+server's DNS does not announce it:
+`'<sip:7653@sip.example.org:5061;transport=tls>;auth_pass=SECRET'`. Note that
+the server's certificate is not verified yet: baresip only checks it when it is
+given CA certificates, which dpp does not do so far. The audio, and with it the
+keys sent as telephone-events, stays unencrypted (no SRTP).
+
 baresip's configuration is written to `data/baresip/` at every start. Its
 output, and a line for every call that connects or ends, go to the client's
 console. `--sip-listen ADDR:PORT` sets where baresip listens for SIP,

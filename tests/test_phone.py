@@ -1,6 +1,7 @@
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -88,7 +89,8 @@ class _Caller:
 
 
 @pytest.mark.skipif(not BARESIP.exists(), reason="no baresip (run scripts/build_baresip.sh)")
-def test_calls_are_answered_and_keys_reach_the_input_queue(tmp_path):
+def test_calls_are_answered_and_keys_reach_the_input_queue(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # a relative directory, like the client's default data/baresip
     inputs = InputQueue()
     pressed = []
 
@@ -97,7 +99,7 @@ def test_calls_are_answered_and_keys_reach_the_input_queue(tmp_path):
         inputs.press_phone_key(key)
 
     port = free_port()
-    phone = Phone(on_key, f"<sip:dpp@127.0.0.1:{port}>;regint=0", tmp_path / "hotline", f"127.0.0.1:{port}",
+    phone = Phone(on_key, f"<sip:dpp@127.0.0.1:{port}>;regint=0", Path("hotline"), f"127.0.0.1:{port}",
                   net_interface="127.0.0.1")
     phone.start()
     callers = [_Caller(tmp_path / f"caller{n}", f"caller{n}") for n in range(2)]

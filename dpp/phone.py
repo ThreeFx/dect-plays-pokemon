@@ -158,7 +158,7 @@ class Phone:
     ):
         self._on_key = on_key
         self._account = account
-        self._directory = directory
+        self._directory = directory.resolve()  # baresip runs in it, so a relative path would point elsewhere
         self._sip_listen = sip_listen
         self._net_interface = net_interface
         self._binary = binary
