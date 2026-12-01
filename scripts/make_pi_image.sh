@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds an SD card image for a Raspberry Pi (4 or 5, 64-bit) that boots
 # straight into the game client: Raspberry Pi OS Lite with this repository,
-# mGBA and the ROM installed.
+# mGBA, baresip and the ROM installed.
 #
 # Needs Docker, and ARM emulation registered with the kernel (on Debian or
 # Ubuntu: the qemu-user-static package). Takes a while: everything inside the
@@ -19,6 +19,7 @@ out=$root/dpp-client.img
 server=
 phone_number=7653
 name=dpp-client
+sip_account=
 ssh_key=
 
 usage() {
@@ -29,10 +30,13 @@ Usage: $0 [options]
   --server URL         server to sync with              (default: none, the client plays offline)
   --phone-number N     number shown on screen           (default: $phone_number)
   --name NAME          host name and client name        (default: $name)
+  --sip-account ACCT   baresip account that takes the hotline's calls, e.g.
+                       '<sip:7653@sip.example.org>;auth_pass=SECRET' (default: none, keyboard only)
   --ssh-key FILE       public key that may log in as root over SSH (default: SSH stays off)
   --out FILE           image to write                   (default: dpp-client.img)
 
-Server, phone number and name can be changed later in dpp.env on the card's boot partition.
+Server, phone number, name and SIP account can be changed later in dpp.env on the card's
+boot partition. Anyone holding the card can read the SIP password there.
 USAGE
 }
 
@@ -43,6 +47,7 @@ while [ $# -gt 0 ]; do
         --server) server=$2 ;;
         --phone-number) phone_number=$2 ;;
         --name) name=$2 ;;
+        --sip-account) sip_account=$2 ;;
         --ssh-key) ssh_key=$2 ;;
         --out) out=$2 ;;
         -h | --help) usage; exit 0 ;;
@@ -57,6 +62,7 @@ fail() { echo "$*" >&2; exit 1; }
 [[ $name =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || fail "--name must be a host name: lower-case letters, digits and hyphens."
 [[ $phone_number =~ ^[0-9]+$ ]] || fail "--phone-number must be digits."
 [[ ! $server =~ [[:space:]\'\"] ]] || fail "--server must be a plain URL."
+[[ ! $sip_account =~ [\'[:cntrl:]] ]] || fail "--sip-account must not contain single quotes or control characters."
 command -v docker >/dev/null || fail "Docker is required."
 [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] || fail "ARM emulation is not set up; install qemu-user-static."
 
@@ -99,6 +105,9 @@ DPP_UPLOAD_INTERVAL=10
 DPP_PHONE_NUMBER=$phone_number
 # What the server's admin page calls this client.
 DPP_NAME=$name
+# The SIP account that takes the hotline's calls, as a line of baresip's accounts
+# file, e.g. '<sip:7653@sip.example.org>;auth_pass=SECRET'; empty: no phone.
+DPP_SIP_ACCOUNT='$sip_account'
 ENV
 echo "$name" > "$work/hostname"
 

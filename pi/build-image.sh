@@ -3,7 +3,7 @@
 # makes room in /image.img, mounts it and runs provision.sh inside it.
 set -euo pipefail
 
-EXTRA_SPACE=3G  # for compilers, X and the mGBA build; the Pi grows the card to full size on first boot anyway
+EXTRA_SPACE=3G  # for compilers, X and the mGBA and baresip builds; the Pi grows the card to full size on first boot anyway
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq

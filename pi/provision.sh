@@ -15,7 +15,7 @@ trap 'rm -f /usr/sbin/policy-rc.d' EXIT
 echo "== Installing packages"
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-    build-essential cmake git pkg-config python3-dev python3-venv libpng-dev zlib1g-dev \
+    build-essential cmake git pkg-config python3-dev python3-venv libpng-dev zlib1g-dev libssl-dev \
     xserver-xorg-core xserver-xorg-input-libinput xinit x11-xserver-utils xauth xvfb \
     libgl1 libgl1-mesa-dri libegl1 libgles2 \
     libx11-6 libxext6 libxrandr2 libxcursor1 libxi6 libxinerama1 libxss1 libxxf86vm1 libxkbcommon0 \
@@ -29,6 +29,8 @@ cd /opt/dpp
 UV_PYTHON_DOWNLOADS=never UV_CACHE_DIR=/tmp/uv-cache UV_LINK_MODE=copy /opt/uv/bin/uv sync --frozen --quiet
 ./scripts/build_mgba.sh > /tmp/mgba-build.log 2>&1 || { tail -40 /tmp/mgba-build.log; exit 1; }
 tail -1 /tmp/mgba-build.log
+./scripts/build_baresip.sh > /tmp/baresip-build.log 2>&1 || { tail -40 /tmp/baresip-build.log; exit 1; }
+tail -2 /tmp/baresip-build.log
 install -m 644 "$work/rom.gba" /opt/dpp/pokemon-firered.gba
 .venv/bin/python -m compileall -q dpp
 

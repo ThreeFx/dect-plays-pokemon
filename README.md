@@ -131,7 +131,7 @@ a reverse proxy that does TLS and give the client the `https://` URL.
 ```
 
 writes `dpp-client.img`: Raspberry Pi OS Lite (64-bit, for a Pi 4 or 5) with
-this repository, mGBA, the ROM and `data/start.state.z` (if it exists)
+this repository, mGBA, baresip, the ROM and `data/start.state.z` (if it exists)
 installed. Flash it to an SD card; the Pi then boots straight into the client,
 full screen, and brings it back whenever it exits. Run the script with
 `--help` for all options.
@@ -147,8 +147,9 @@ On the Pi:
 - The client runs as the unprivileged user `dpp`, with the code in `/opt/dpp`
   and the cartridge save in `/var/lib/dpp`. Its output is in the journal:
   `journalctl -t dpp-client`.
-- Server, upload interval, phone number and client name are in `dpp.env` on
-  the card's boot partition (`/boot/firmware/dpp.env` on the Pi). It can be
+- Server, upload interval, phone number, client name and SIP account
+  (`DPP_SIP_ACCOUNT`, set with `--sip-account`; empty means no phone) are in
+  `dpp.env` on the card's boot partition (`/boot/firmware/dpp.env` on the Pi). It can be
   edited on any computer the card is plugged into and is read at every start
   of the client.
 - With `--ssh-key`, root can log in over SSH with that key and nothing else:
