@@ -97,3 +97,17 @@ def test_a_press_without_a_release_frame_is_not_allowed():
 
     with pytest.raises(ValueError):
         InputQueue(hold_frames=1, gap_frames=0)
+
+
+def test_the_press_being_played_is_known_through_its_release():
+    queue = InputQueue(hold_frames=2, gap_frames=1)
+    queue.press(Button.A, "first")
+    queue.press(Button.B)
+    queue.press(Button.UP, "third")
+    frames = [(queue.next_frame(), queue.event) for _ in range(10)]
+    assert frames == [
+        (Button.A, "first"), (Button.A, "first"), (Button(0), "first"),
+        (Button.B, None), (Button.B, None), (Button(0), None),
+        (Button.UP, "third"), (Button.UP, "third"), (Button(0), "third"),
+        (Button(0), None),
+    ]

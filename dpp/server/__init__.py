@@ -30,9 +30,13 @@ MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_PENDING_CLIENTS = 20  # registration needs no password, so bound what strangers can queue up
 SNAPSHOTS_SHOWN = 50
 
-_SNAPSHOT_ID = re.compile(r"[0-9a-f]{32}")
+_ID = re.compile(r"[0-9a-f]{32}")  # snapshot, call and event ids, chosen by the client
+_KEYS = set("0123456789*#ABCD")
+_OUTCOMES = {"queued", "unbound", "refused"}
 
-_SCHEMA = """
+# Each step brings the database from the version before it (PRAGMA user_version) to the next.
+_MIGRATIONS = [
+    """
 CREATE TABLE IF NOT EXISTS clients (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
@@ -60,11 +64,96 @@ CREATE TABLE IF NOT EXISTS inputs (
     keys INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS inputs_by_snapshot ON inputs (snapshot_seq);
-"""
+""",
+    """
+CREATE TABLE callers (
+    id INTEGER PRIMARY KEY,
+    uri TEXT NOT NULL UNIQUE,           -- SIP URI as baresip reports it
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL
+);
+CREATE TABLE calls (
+    id TEXT PRIMARY KEY,                -- chosen by the client when the call connected
+    client_id INTEGER NOT NULL REFERENCES clients (id),
+    caller_id INTEGER NOT NULL REFERENCES callers (id),
+    started_at TEXT NOT NULL,
+    ended_at TEXT,                      -- NULL while connected
+    end_reason TEXT                     -- baresip's reason, or 'lost' if the client went away during the call
+);
+-- What happened on the hotline: connected, hung_up and press. Times are the client's.
+CREATE TABLE call_events (
+    id TEXT PRIMARY KEY,                -- chosen by the client
+    call_id TEXT REFERENCES calls (id), -- NULL for keys pressed on the client's keyboard
+    kind TEXT NOT NULL,
+    at TEXT NOT NULL,
+    key TEXT,                           -- press: '0'-'9', '*', '#', 'A'-'D'
+    outcome TEXT                        -- press: queued, unbound (no button) or refused (input queue full)
+);
+CREATE INDEX call_events_by_call ON call_events (call_id);
+ALTER TABLE inputs ADD COLUMN event_id TEXT REFERENCES call_events (id);  -- the press this change plays
+CREATE INDEX inputs_by_event ON inputs (event_id);
+""",
+]
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")  # UTC
+    return _time(datetime.now(timezone.utc))
+
+
+def _time(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")  # UTC
+
+
+def _valid_event(event) -> bool:
+    if not (isinstance(event, dict) and isinstance(event.get("id"), str) and _ID.fullmatch(event["id"])):
+        return False
+    call, at, kind = event.get("call"), event.get("at"), event.get("kind")
+    if not (call is None or (isinstance(call, str) and _ID.fullmatch(call))):
+        return False
+    if not (type(at) in (int, float) and 0 <= at < 1e11):
+        return False
+    if kind == "connected":
+        return call is not None and isinstance(event.get("uri"), str) and 1 <= len(event["uri"]) <= 256
+    if kind == "hung_up":
+        return call is not None and isinstance(event.get("reason"), str) and len(event["reason"]) <= 256
+    return kind == "press" and event.get("key") in _KEYS and event.get("outcome") in _OUTCOMES
+
+
+def _store_event(db: sqlite3.Connection, client_id: int, event: dict) -> None:
+    at = _time(datetime.fromtimestamp(event["at"], timezone.utc))
+    if event["kind"] == "connected":
+        caller_id = db.execute(
+            "INSERT INTO callers (uri, first_seen_at, last_seen_at) VALUES (?, ?, ?) "
+            "ON CONFLICT (uri) DO UPDATE SET last_seen_at = MAX(last_seen_at, excluded.last_seen_at) RETURNING id",
+            (event["uri"], at, at),
+        ).fetchone()[0]
+        db.execute(
+            "INSERT OR IGNORE INTO calls (id, client_id, caller_id, started_at) VALUES (?, ?, ?, ?)",
+            (event["call"], client_id, caller_id, at),
+        )
+    elif event["kind"] == "hung_up":
+        db.execute(
+            "UPDATE calls SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL",
+            (at, event["reason"], event["call"]),
+        )
+    db.execute(
+        "INSERT INTO call_events (id, call_id, kind, at, key, outcome) VALUES (?, ?, ?, ?, ?, ?)",
+        (event["id"], event["call"], event["kind"], at, event.get("key"), event.get("outcome")),
+    )
+
+
+def _close_lost_calls(db: sqlite3.Connection, open_calls: list[str]) -> None:
+    """End the calls the database has as connected but the uploading client does not.
+
+    Only one client plays at a time, so these are calls whose end never reached us, e.g. because
+    their client crashed. They end with the last thing we know of them.
+    """
+    db.execute(
+        """UPDATE calls SET end_reason = 'lost',
+               ended_at = COALESCE((SELECT MAX(at) FROM call_events e WHERE e.call_id = calls.id), started_at)
+           WHERE ended_at IS NULL AND id NOT IN (SELECT value FROM json_each(?))""",
+        (json.dumps(open_calls),),
+    )
 
 
 def _hash(token: str) -> str:
@@ -99,8 +188,13 @@ def create_app(database: str | Path, password: str, rom: str | Path | None = Non
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
-    with connect() as connection:
-        connection.executescript(_SCHEMA)
+    connection = connect()
+    try:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        for number, step in enumerate(_MIGRATIONS[version:], version + 1):
+            connection.executescript(f"BEGIN; {step} PRAGMA user_version = {number}; COMMIT;")
+    finally:
+        connection.close()
 
     @app.before_request
     def open_database() -> None:
@@ -254,16 +348,28 @@ def create_app(database: str | Path, password: str, rom: str | Path | None = Non
         body = request.get_json(silent=True)
         try:
             parent, frame, metadata, inputs = body["parent"], body["frame"], body["metadata"], body["inputs"]
+            events, open_calls = body.get("events", []), body.get("open_calls", [])
             state = base64.b64decode(body["state"], validate=True)
+            if not isinstance(inputs, list):
+                raise TypeError("inputs must be a list")
+            # Inputs are [frame, keys] or [frame, keys, press event id or null].
+            inputs = [(*change, None) if isinstance(change, list) and len(change) == 2 else change for change in inputs]
             valid = (
-                _SNAPSHOT_ID.fullmatch(snapshot_id)
-                and (parent is None or (isinstance(parent, str) and _SNAPSHOT_ID.fullmatch(parent)))
+                _ID.fullmatch(snapshot_id)
+                and (parent is None or (isinstance(parent, str) and _ID.fullmatch(parent)))
                 and type(frame) is int
                 and frame >= 0
                 and isinstance(metadata, dict)
                 and state
-                and isinstance(inputs, list)
-                and all(type(f) is int and type(k) is int and f >= 0 and 0 <= k < 1024 for f, k in inputs)
+                and all(
+                    type(f) is int and type(k) is int and f >= 0 and 0 <= k < 1024
+                    and (e is None or (isinstance(e, str) and _ID.fullmatch(e)))
+                    for f, k, e in inputs
+                )
+                and isinstance(events, list)
+                and all(_valid_event(event) for event in events)
+                and isinstance(open_calls, list)
+                and all(isinstance(call, str) and _ID.fullmatch(call) for call in open_calls)
             )
         except (KeyError, TypeError, ValueError, binascii.Error):
             valid = False
@@ -271,12 +377,21 @@ def create_app(database: str | Path, password: str, rom: str | Path | None = Non
             abort(400, "malformed snapshot")
         if g.db.execute("SELECT 1 FROM snapshots WHERE id = ?", (snapshot_id,)).fetchone():
             return jsonify(stored=True)  # a retried upload
-        with g.db:
-            seq = g.db.execute(
-                "INSERT INTO snapshots (id, parent_id, client_id, created_at, frame, metadata, state) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (snapshot_id, parent, g.client["id"], _now(), frame, json.dumps(metadata), state),
-            ).lastrowid
-            g.db.executemany("INSERT INTO inputs VALUES (?, ?, ?)", ((seq, f, k) for f, k in inputs))
+        try:
+            with g.db:
+                seq = g.db.execute(
+                    "INSERT INTO snapshots (id, parent_id, client_id, created_at, frame, metadata, state) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (snapshot_id, parent, g.client["id"], _now(), frame, json.dumps(metadata), state),
+                ).lastrowid
+                for event in events:  # before the inputs, which name them
+                    _store_event(g.db, g.client["id"], event)
+                g.db.executemany(
+                    "INSERT INTO inputs (snapshot_seq, frame, keys, event_id) VALUES (?, ?, ?, ?)",
+                    ((seq, f, k, e) for f, k, e in inputs),
+                )
+                _close_lost_calls(g.db, open_calls)
+        except sqlite3.IntegrityError:
+            abort(400, "the upload names a call or event the server does not know")
         return jsonify(stored=True), 201
 
     return app

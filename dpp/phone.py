@@ -1,4 +1,4 @@
-"""The hotline: a baresip child process takes every call, and each key a caller presses becomes a phone-key press.
+"""The hotline: a baresip child process takes every call and reports calls and the keys callers press as events.
 
 baresip (built by scripts/build_baresip.sh) registers the SIP account, answers incoming calls by itself and
 reports what happens on its JSON control socket (the ctrl_tcp module, netstring framed). A background thread
@@ -14,14 +14,29 @@ import socket
 import subprocess
 import threading
 import time
+import uuid
 import wave
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 
 BARESIP = Path(__file__).resolve().parent.parent / "vendor" / "baresip-build" / "baresip"
 
 RESTART_SECONDS = 5  # wait before restarting a baresip that exited
 CONNECT_SECONDS = 10  # how long a freshly started baresip may take to open its control socket
+
+
+@dataclass(frozen=True)
+class PhoneEvent:
+    """Something that happened on the hotline."""
+
+    kind: str  # "connected", "hung_up" or "press"
+    call: str | None  # a UUID (hex) for the call, made up when it connected; None for a press from no known call
+    uri: str = ""  # connected: the caller's SIP URI
+    key: str = ""  # press: "0"-"9", "*", "#" or "A"-"D"
+    reason: str = ""  # hung_up: why the call ended
+    at: float = field(default_factory=time.time)  # when it happened, Unix time
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
 def account_line(account: str) -> str:
@@ -142,27 +157,28 @@ class Control:
 
 
 class Phone:
-    """Runs baresip for one SIP account and turns the keys callers press into on_key(key) calls.
+    """Runs baresip for one SIP account and reports what happens on the hotline as on_event(PhoneEvent) calls.
 
-    on_key is called on a background thread with "0"-"9", "*", "#" or "A"-"D".
+    on_event is called on a background thread. Every call that connected gets a hung_up event, also when
+    baresip exits or the phone is stopped.
     """
 
     def __init__(
         self,
-        on_key: Callable[[str], object],
+        on_event: Callable[[PhoneEvent], object],
         account: str,
         directory: Path,
         sip_listen: str | None = None,
         net_interface: str | None = None,
         binary: Path = BARESIP,
     ):
-        self._on_key = on_key
+        self._on_event = on_event
         self._account = account
         self._directory = directory.resolve()  # baresip runs in it, so a relative path would point elsewhere
         self._sip_listen = sip_listen
         self._net_interface = net_interface
         self._binary = binary
-        self._calls: dict[str, str] = {}  # call id -> caller's SIP URI, for every answered call
+        self._calls: dict[str, str] = {}  # baresip's call id -> our UUID for it, for every answered call
         self._lock = threading.Lock()
         self._stopping = threading.Event()
         self._process: subprocess.Popen | None = None
@@ -203,16 +219,21 @@ class Phone:
             return
         kind, call, peer, param = message.get("type"), message.get("id"), message.get("peeruri"), message.get("param")
         if kind == "CALL_DTMF_START" and param:
-            self._on_key(param)
-        elif kind == "CALL_ESTABLISHED" and call:
             with self._lock:
-                self._calls[call] = peer or ""
+                ours = self._calls.get(call)
+            self._on_event(PhoneEvent("press", ours, key=param))
+        elif kind == "CALL_ESTABLISHED" and call:
+            ours = uuid.uuid4().hex
+            with self._lock:
+                self._calls[call] = ours
             print(f"phone: call from {peer} connected ({self.callers} on the line)")
+            self._on_event(PhoneEvent("connected", ours, uri=peer or ""))
         elif kind == "CALL_CLOSED" and call:
             with self._lock:
-                answered = self._calls.pop(call, None) is not None
-            if answered:
+                ours = self._calls.pop(call, None)
+            if ours:
                 print(f"phone: call from {peer} ended: {param} ({self.callers} on the line)")
+                self._on_event(PhoneEvent("hung_up", ours, reason=param or ""))
         elif kind in ("REGISTER_OK", "REGISTER_FAIL"):
             print(f"phone: {message.get('accountaor')} {kind.lower().replace('_', ' ')}: {param or ''}".rstrip())
 
@@ -240,13 +261,16 @@ class Phone:
                     self._process.terminate()
                 code = self._process.wait()
                 with self._lock:
-                    self._calls.clear()
+                    lost, self._calls = list(self._calls.values()), {}
+                reason = "client stopped" if self._stopping.is_set() else "baresip exited"
+                for ours in lost:
+                    self._on_event(PhoneEvent("hung_up", ours, reason=reason))
             if not self._stopping.wait(RESTART_SECONDS):
                 print(f"phone: baresip exited ({code}), restarting")
 
 
 def main() -> None:
-    """Run only the phone part and print the keys callers press: python -m dpp.phone ACCOUNT"""
+    """Run only the phone part and print what happens on the hotline: python -m dpp.phone ACCOUNT"""
     import argparse
 
     parser = argparse.ArgumentParser(description=main.__doc__)
@@ -257,7 +281,7 @@ def main() -> None:
     args = parser.parse_args()
     if not args.account:
         parser.error("give a SIP account or set DPP_SIP_ACCOUNT")
-    phone = Phone(lambda key: print(f"key {key}"), args.account, args.data / "baresip", args.sip_listen, args.net_interface)
+    phone = Phone(print, args.account, args.data / "baresip", args.sip_listen, args.net_interface)
     phone.start()
     try:
         while True:

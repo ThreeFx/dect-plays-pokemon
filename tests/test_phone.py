@@ -36,9 +36,9 @@ def _event(kind, call="c1", param=None, peer="sip:2342@example.org"):
     return {"event": True, "class": "call", "type": kind, "id": call, "peeruri": peer, "param": param}
 
 
-def test_events_become_keys_and_calls_are_counted(tmp_path):
-    keys = []
-    phone = Phone(keys.append, "<sip:dpp@example.org>", tmp_path)
+def test_baresip_events_become_phone_events_and_calls_are_counted(tmp_path):
+    events = []
+    phone = Phone(events.append, "<sip:dpp@example.org>", tmp_path)
     phone.handle(_event("CALL_INCOMING", param="sip:2342@example.org"))
     phone.handle(_event("CALL_ESTABLISHED"))
     phone.handle(_event("CALL_ESTABLISHED", call="c2", peer="sip:4223@example.org"))
@@ -47,11 +47,21 @@ def test_events_become_keys_and_calls_are_counted(tmp_path):
     phone.handle(_event("CALL_DTMF_END"))
     phone.handle(_event("CALL_DTMF_START", call="c2", param="2"))
     phone.handle({"response": True, "ok": True, "data": "", "token": "x"})
-    assert keys == ["5", "2"]
     phone.handle(_event("CALL_CLOSED", param="Connection reset by peer"))
     assert phone.callers == 1
     phone.handle(_event("CALL_CLOSED", call="never-answered", param="Busy"))
     assert phone.callers == 1
+
+    first, second = events[0].call, events[1].call
+    assert first != second and len(first) == 32
+    assert [(e.kind, e.call, e.uri, e.key, e.reason) for e in events] == [
+        ("connected", first, "sip:2342@example.org", "", ""),
+        ("connected", second, "sip:4223@example.org", "", ""),
+        ("press", first, "", "5", ""),
+        ("press", second, "", "2", ""),
+        ("hung_up", first, "", "", "Connection reset by peer"),
+    ]
+    assert len({e.id for e in events}) == len(events)
 
 
 def _wait_for(condition, timeout=10.0):
@@ -93,13 +103,16 @@ def test_calls_are_answered_and_keys_reach_the_input_queue(tmp_path, monkeypatch
     monkeypatch.chdir(tmp_path)  # a relative directory, like the client's default data/baresip
     inputs = InputQueue()
     pressed = []
+    events = []
 
-    def on_key(key):
-        pressed.append(key)
-        inputs.press_phone_key(key)
+    def on_event(event):
+        events.append(event)
+        if event.kind == "press":
+            pressed.append(event.key)
+            inputs.press_phone_key(event.key)
 
     port = free_port()
-    phone = Phone(on_key, f"<sip:dpp@127.0.0.1:{port}>;regint=0", Path("hotline"), f"127.0.0.1:{port}",
+    phone = Phone(on_event, f"<sip:dpp@127.0.0.1:{port}>;regint=0", Path("hotline"), f"127.0.0.1:{port}",
                   net_interface="127.0.0.1")
     phone.start()
     callers = [_Caller(tmp_path / f"caller{n}", f"caller{n}") for n in range(2)]
@@ -128,3 +141,7 @@ def test_calls_are_answered_and_keys_reach_the_input_queue(tmp_path, monkeypatch
             caller.close()
         phone.stop()
     assert phone.callers == 0
+    # Every call that connected ended, either hung up by the caller or when the phone stopped.
+    connected = {e.call for e in events if e.kind == "connected"}
+    assert len(connected) == 2
+    assert sorted(e.call for e in events if e.kind == "hung_up") == sorted(connected)

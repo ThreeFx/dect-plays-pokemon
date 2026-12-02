@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import queue
 import socket
 import time
 import urllib.error
@@ -15,8 +16,8 @@ import pygame
 from .emulator import Emulator
 from .firered import DEMO_STATS, read_badge_icons, read_mon_icon, read_stats
 from .gui import Frame
-from .input import InputQueue
-from .phone import Phone
+from .input import PHONE_KEYS, InputQueue
+from .phone import Phone, PhoneEvent
 from .sync import Server, Uplink
 
 # Keyboard stand-ins for the phone keys, for playing without a phone.
@@ -62,6 +63,21 @@ def _await_approval(window: pygame.Surface, frame: Frame, server: Server) -> str
                 frame.draw_message(window, "WAITING FOR ADMIN", f"CODE {code}")
         pygame.display.flip()
         pygame.time.wait(50)
+
+
+def _handle_events(events: queue.SimpleQueue[PhoneEvent], inputs: InputQueue, uplink: Uplink | None) -> None:
+    """Queue the buttons of waiting presses, and log every waiting event for the server."""
+    while not events.empty():
+        event = events.get()
+        outcome = ""
+        if event.kind == "press":
+            button = PHONE_KEYS.get(event.key)
+            if button is None:
+                outcome = "unbound"
+            else:
+                outcome = "queued" if inputs.press(button, event.id) else "refused"
+        if uplink:
+            uplink.add_event(event, outcome)
 
 
 def main() -> None:
@@ -127,9 +143,12 @@ def main() -> None:
             print(f"continuing from server snapshot {start_snapshot}, frame {emu.frame}")
         uplink = Uplink(server, emu, parent=start_snapshot)
 
+    # The phone reports from its own thread; the loop below handles its events, so that presses and
+    # their events reach the uplink in order.
+    events: queue.SimpleQueue[PhoneEvent] = queue.SimpleQueue()
     phone = None
     if args.sip_account:
-        phone = Phone(inputs.press_phone_key, args.sip_account, args.data / "baresip", args.sip_listen, args.net_interface)
+        phone = Phone(events.put, args.sip_account, args.data / "baresip", args.sip_listen, args.net_interface)
         try:
             phone.start()
         except FileNotFoundError as error:
@@ -141,18 +160,20 @@ def main() -> None:
         for event in pygame.event.get():
             if _quit_requested(event):
                 if phone:
-                    phone.stop()
+                    phone.stop()  # reports the calls still connected as hung up
+                _handle_events(events, inputs, uplink)
                 if uplink:
                     uplink.upload()
                     if not server.flush(_FINAL_UPLOAD_SECONDS):
                         print("the final snapshot did not reach the server")
                 return
             if event.type == pygame.KEYDOWN and event.key in _PHONE_KEYS:
-                inputs.press_phone_key(_PHONE_KEYS[event.key])
+                events.put(PhoneEvent("press", None, key=_PHONE_KEYS[event.key]))
+        _handle_events(events, inputs, uplink)
 
         held = inputs.next_frame()
         if uplink:
-            uplink.record(held)
+            uplink.record(held, inputs.event)
         emu.run_frame(held)
         stats = DEMO_STATS if args.demo_stats else read_stats(emu)
         frame.draw(window, emu.framebuffer, stats, held, server.sync_status if server else "ok")

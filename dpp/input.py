@@ -64,19 +64,25 @@ class InputQueue:
         self._gap = gap_frames
         self._drain = drain_frames
         self._max_pending = max_pending
-        self._pending: deque[tuple[Button, int]] = deque()  # (button, frame it must be over by)
+        self._pending: deque[tuple[Button, int, str | None]] = deque()  # (button, frame it must be over by, event)
         self._lock = threading.Lock()
         self._now = 0  # frames handed out so far
         self._current = Button(0)
+        self._current_event: str | None = None
+        # The event of the press the last next_frame() belongs to (held or released part), or None.
+        self.event: str | None = None
         self._hold_left = 0
         self._gap_left = 0
 
-    def press(self, button: Button) -> bool:
-        """Queue one press. Returns False, and drops it, if max_pending presses are already waiting."""
+    def press(self, button: Button, event: str | None = None) -> bool:
+        """Queue one press. Returns False, and drops it, if max_pending presses are already waiting.
+
+        event is any id for the press; while it plays, next_frame() leaves it in self.event.
+        """
         with self._lock:
             if len(self._pending) >= self._max_pending:
                 return False
-            self._pending.append((button, self._now + self._drain))
+            self._pending.append((button, self._now + self._drain, event))
             return True
 
     def press_phone_key(self, key: str) -> Button | None:
@@ -87,10 +93,10 @@ class InputQueue:
         return button
 
     def _start_next_press(self) -> None:
-        self._current, _ = self._pending[0]
+        self._current, _, self._current_event = self._pending[0]
         # The longest this press may take so that it and everything behind it still finishes in time:
         # the press at position n has to be over by its deadline, after n presses of this length.
-        frames = min((deadline - self._now) // position for position, (_, deadline) in enumerate(self._pending, 1))
+        frames = min((deadline - self._now) // position for position, (_, deadline, _) in enumerate(self._pending, 1))
         frames = max(2, min(frames, self._hold + self._gap))
         self._pending.popleft()
         # Split in the relaxed pace's proportion; this always leaves at least one frame for the release.
@@ -103,6 +109,7 @@ class InputQueue:
             if not self._hold_left and not self._gap_left and self._pending:
                 self._start_next_press()
             self._now += 1
+            self.event = self._current_event if self._hold_left or self._gap_left else None
             if self._hold_left:
                 self._hold_left -= 1
                 return self._current

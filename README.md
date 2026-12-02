@@ -67,8 +67,8 @@ console. `--sip-listen ADDR:PORT` sets where baresip listens for SIP,
 `--net-interface NAME|IP` the network interface it uses. If baresip exits, it
 is restarted after 5 seconds; if the client dies, baresip goes with it.
 
-`uv run python -m dpp.phone` runs only the phone part and prints the keys
-callers press. `tests/test_phone.py` checks the whole path with a second
+`uv run python -m dpp.phone` runs only the phone part and prints what happens
+on the line: calls connecting and hanging up, and the keys callers press. `tests/test_phone.py` checks the whole path with a second
 baresip that calls the first one over the loopback interface and presses keys.
 
 Keys are expected as RFC 2833 telephone-events or SIP INFO, which is how phone
@@ -109,6 +109,15 @@ uv run python -m dpp --server http://127.0.0.1:8000 --state data/start.state.z
    (`--upload-interval`, in minutes) and when it quits, it uploads a snapshot
    with metadata and the button presses since the previous upload. If the
    server is unreachable the uploads wait and are retried.
+
+The uploads also carry the calls: the database records every caller by SIP
+URI, every call with its start, end and hang-up reason, and every key pressed,
+including keys with no button (`3`, `*`, `#`) and presses refused because the
+queue was full. Each button change in the inputs names the press it plays, so
+it can be traced to a call and its caller; keys pressed on the client's
+keyboard are presses without a call. A call whose end never reached the server,
+for example because the client crashed, is ended as `lost` with the time of the
+last thing heard from it when a client uploads again.
 
 When uploads are in trouble, a small dot appears in the top right corner of
 the phone number panel: yellow while the server cannot be reached (the client

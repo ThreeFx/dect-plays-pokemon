@@ -15,6 +15,7 @@ from dpp.server import MAX_PENDING_CLIENTS, create_app  # noqa: E402
 ADMIN = {"Authorization": "Basic " + base64.b64encode(b"admin:secret").decode()}
 ID_1 = "1" * 32
 ID_2 = "2" * 32
+CALL = "c" * 32
 
 
 @pytest.fixture
@@ -157,6 +158,14 @@ def test_rejected_client(web):
         {"metadata": []},
         {"state": "***"},
         {"state": ""},
+        {"inputs": [[1, 2, "not-an-id"]]},
+        {"events": "nope"},
+        {"events": [{"id": "e" * 32, "kind": "press", "call": None, "at": 1.0, "key": "5", "outcome": "maybe"}]},
+        {"events": [{"id": "e" * 32, "kind": "press", "call": None, "at": 1.0, "key": "55", "outcome": "queued"}]},
+        {"events": [{"id": "e" * 32, "kind": "connected", "call": None, "at": 1.0, "uri": "sip:1@x"}]},
+        {"events": [{"id": "e" * 32, "kind": "connected", "call": CALL, "at": "now", "uri": "sip:1@x"}]},
+        {"events": [{"id": "e" * 32, "kind": "dialled", "call": CALL, "at": 1.0}]},
+        {"open_calls": ["nope"]},
     ],
 )
 def test_malformed_uploads_are_refused(web, change):
@@ -164,6 +173,101 @@ def test_malformed_uploads_are_refused(web, change):
     _accept(web, 1)
     assert web.put(f"/api/snapshots/{ID_1}", json=_snapshot() | change, headers=token).status_code == 400
     assert web.put("/api/snapshots/short", json=_snapshot(), headers=token).status_code == 400
+
+
+def _event(id_, kind, call=CALL, at=1_700_000_000, **fields):
+    return {"id": id_ * 32, "kind": kind, "call": call, "at": at} | fields
+
+
+def test_calls_events_and_presses_are_stored_and_inputs_name_their_press(web, tmp_path):
+    token, _ = _register(web)
+    _accept(web, 1)
+    first = _snapshot() | {
+        "events": [
+            _event("a", "connected", uri="sip:2342@example.org"),
+            _event("b", "press", at=1_700_000_001, key="5", outcome="queued"),
+            _event("d", "press", call=None, at=1_700_000_002, key="3", outcome="unbound"),
+        ],
+        "inputs": [[10, 1, "b" * 32], [18, 0, "b" * 32], [30, 0, None]],
+        "open_calls": [CALL],
+    }
+    assert web.put(f"/api/snapshots/{ID_1}", json=first, headers=token).status_code == 201
+    # The call ends in the next segment, and an input there may still name a press from the first.
+    second = _snapshot(ID_1) | {
+        "events": [_event("f", "hung_up", at=1_700_000_060, reason="Connection reset by peer")],
+        "inputs": [[40, 1, "b" * 32]],
+        "open_calls": [],
+    }
+    assert web.put(f"/api/snapshots/{ID_2}", json=second, headers=token).status_code == 201
+
+    db = sqlite3.connect(tmp_path / "server.sqlite3")
+    assert db.execute("SELECT id, uri, first_seen_at FROM callers").fetchall() == [
+        (1, "sip:2342@example.org", "2023-11-14 22:13:20")
+    ]
+    assert db.execute("SELECT id, client_id, caller_id, started_at, ended_at, end_reason FROM calls").fetchall() == [
+        (CALL, 1, 1, "2023-11-14 22:13:20", "2023-11-14 22:14:20", "Connection reset by peer")
+    ]
+    assert db.execute("SELECT kind, call_id, key, outcome FROM call_events ORDER BY at").fetchall() == [
+        ("connected", CALL, None, None),
+        ("press", CALL, "5", "queued"),
+        ("press", None, "3", "unbound"),
+        ("hung_up", CALL, None, None),
+    ]
+    assert db.execute("SELECT frame, keys, event_id FROM inputs ORDER BY frame").fetchall() == [
+        (10, 1, "b" * 32), (18, 0, "b" * 32), (30, 0, None), (40, 1, "b" * 32)
+    ]
+
+
+def test_an_upload_naming_an_unknown_call_or_event_is_refused_whole(web, tmp_path):
+    token, _ = _register(web)
+    _accept(web, 1)
+    unknown_call = _snapshot() | {"events": [_event("b", "press", key="5", outcome="queued")]}
+    assert web.put(f"/api/snapshots/{ID_1}", json=unknown_call, headers=token).status_code == 400
+    unknown_event = _snapshot() | {"inputs": [[10, 1, "b" * 32]]}
+    assert web.put(f"/api/snapshots/{ID_1}", json=unknown_event, headers=token).status_code == 400
+    db = sqlite3.connect(tmp_path / "server.sqlite3")
+    assert db.execute("SELECT COUNT(*) FROM snapshots").fetchone() == (0,)
+
+
+def test_calls_left_connected_by_a_crashed_client_end_when_a_client_uploads_again(web, tmp_path):
+    crashed, _ = _register(web, "crashed")
+    _accept(web, 1)
+    events = [
+        _event("a", "connected", uri="sip:2342@example.org"),
+        _event("b", "press", at=1_700_000_030, key="5", outcome="queued"),
+        _event("c", "connected", call="d" * 32, uri="sip:4223@example.org"),
+    ]
+    upload = _snapshot() | {"events": events, "open_calls": [CALL, "d" * 32]}
+    assert web.put(f"/api/snapshots/{ID_1}", json=upload, headers=crashed).status_code == 201
+
+    back, _ = _register(web, "back")
+    _accept(web, 2, ID_1)
+    assert web.put(f"/api/snapshots/{ID_2}", json=_snapshot(ID_1) | {"open_calls": []}, headers=back).status_code == 201
+    db = sqlite3.connect(tmp_path / "server.sqlite3")
+    assert db.execute("SELECT id, ended_at, end_reason FROM calls ORDER BY id").fetchall() == [
+        (CALL, "2023-11-14 22:13:50", "lost"),  # the last we heard of it
+        ("d" * 32, "2023-11-14 22:13:20", "lost"),
+    ]
+
+
+def test_a_database_from_before_the_call_tables_is_migrated(tmp_path):
+    from dpp.server import _MIGRATIONS
+
+    path = tmp_path / "server.sqlite3"
+    old = sqlite3.connect(path)
+    old.executescript(_MIGRATIONS[0])
+    old.execute("INSERT INTO clients (name, code, token_hash, created_at, last_seen_at) VALUES ('pi', '1', 'x', '', '')")
+    old.execute("INSERT INTO snapshots (id, client_id, created_at, frame, metadata, state) VALUES (?, 1, '', 0, '{}', x'00')", (ID_1,))
+    old.execute("INSERT INTO inputs VALUES (1, 10, 1)")
+    old.commit()
+    old.close()
+
+    create_app(path, "secret")
+    create_app(path, "secret")  # and nothing happens the second time
+    db = sqlite3.connect(path)
+    assert db.execute("PRAGMA user_version").fetchone() == (len(_MIGRATIONS),)
+    assert db.execute("SELECT * FROM inputs").fetchall() == [(1, 10, 1, None)]
+    assert db.execute("SELECT COUNT(*) FROM calls").fetchone() == (0,)
 
 
 def test_accepting_needs_a_real_snapshot_and_a_pending_client(web):
@@ -266,3 +370,58 @@ def test_uploaded_inputs_replay_to_the_uploaded_state(live_server, emu, rom, tmp
 
     other.load_state(replayer.fetch_state(second_id))
     assert ram(other) == expected
+
+
+def test_the_client_reports_calls_and_which_press_made_each_input(live_server, emu, tmp_path):
+    """The client's event handling, uplink and the server together: every button change traces back to its caller."""
+    import queue
+
+    from dpp.__main__ import _handle_events
+    from dpp.input import PHONE_KEYS, InputQueue
+    from dpp.phone import PhoneEvent
+    from dpp.sync import Server, Uplink
+
+    url, web = live_server
+    server = Server(url, "test client")
+    server.register()
+    _accept(web, 1)
+    inputs = InputQueue()
+    uplink = Uplink(server, emu, parent=None)
+    events = queue.SimpleQueue()
+
+    def play(frames):
+        for _ in range(frames):
+            _handle_events(events, inputs, uplink)
+            held = inputs.next_frame()
+            uplink.record(held, inputs.event)
+            emu.run_frame(held)
+
+    alice, bob = "a" * 32, "b" * 32
+    events.put(PhoneEvent("connected", alice, uri="sip:2342@example.org"))
+    events.put(PhoneEvent("connected", bob, uri="sip:4223@example.org"))
+    for key in "5236":
+        events.put(PhoneEvent("press", alice if key in "53" else bob, key=key))
+    events.put(PhoneEvent("press", None, key="9"))  # from the keyboard
+    play(30)  # in the middle of the third press
+    uplink.upload()
+    events.put(PhoneEvent("hung_up", alice, reason="Connection reset by peer"))
+    play(60)
+    uplink.upload()  # bob is still on the line
+    assert server.flush(10)
+
+    db = sqlite3.connect(tmp_path / "server.sqlite3")
+    assert db.execute("SELECT id, ended_at IS NULL, end_reason FROM calls ORDER BY id").fetchall() == [
+        (alice, 0, "Connection reset by peer"), (bob, 1, None)
+    ]
+    presses = db.execute("SELECT call_id, key, outcome FROM call_events WHERE kind = 'press' ORDER BY rowid").fetchall()
+    assert presses == [(alice, "5", "queued"), (bob, "2", "queued"), (alice, "3", "unbound"), (bob, "6", "queued"),
+                       (None, "9", "queued")]
+    # Every button pressed belongs to a press of the key bound to it, and every queued press made inputs.
+    rows = db.execute(
+        "SELECT i.keys, e.key FROM inputs i LEFT JOIN call_events e ON e.id = i.event_id WHERE i.keys != 0"
+    ).fetchall()
+    assert rows and all(PHONE_KEYS[key] == keys for keys, key in rows)
+    assert {key for _, key in rows} == {"5", "2", "6", "9"}
+    split = db.execute("SELECT COUNT(DISTINCT snapshot_seq) FROM inputs i JOIN call_events e ON e.id = i.event_id "
+                       "WHERE e.key = '6'").fetchone()
+    assert split == (2,), "the press cut by the first upload continues in the second"

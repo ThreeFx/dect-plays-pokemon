@@ -16,6 +16,7 @@ import zlib
 from .emulator import Emulator
 from .firered import read_player_name, read_position, read_stats
 from .input import Button
+from .phone import PhoneEvent
 
 RETRY_SECONDS = 5
 
@@ -104,24 +105,43 @@ class Server:
 
 
 class Uplink:
-    """Records the inputs of a running game and uploads them together with a snapshot.
+    """Records the inputs of a running game and the hotline's events, and uploads them together with a snapshot.
 
     Every upload names the previous one as its parent and carries the key mask
     changes since then, so replaying them on the parent's state gives this state.
+    Each key mask change names the press event it belongs to, if any.
     """
 
     def __init__(self, server: Server, emu: Emulator, parent: str | None):
         self._server = server
         self._emu = emu
         self._parent = parent
-        self._inputs: list[tuple[int, int]] = []
+        self._inputs: list[tuple[int, int, str | None]] = []
         self._last: Button | None = None
+        self._events: list[dict] = []
+        self._open_calls: set[str] = set()
 
-    def record(self, keys: Button) -> None:
-        """Call with the key mask of the frame about to be emulated."""
+    def record(self, keys: Button, event: str | None = None) -> None:
+        """Call with the key mask of the frame about to be emulated and the press event it belongs to."""
         if keys != self._last:
-            self._inputs.append((self._emu.frame, int(keys)))
+            self._inputs.append((self._emu.frame, int(keys), event))
             self._last = keys
+
+    def add_event(self, event: PhoneEvent, outcome: str = "") -> None:
+        """Log a hotline event; a key pressed on the keyboard is a press with call None.
+
+        outcome is for presses: "queued", "unbound" or "refused" (the input queue was full).
+        """
+        entry = {"id": event.id, "kind": event.kind, "call": event.call, "at": event.at}
+        if event.kind == "connected":
+            entry["uri"] = event.uri
+            self._open_calls.add(event.call)
+        elif event.kind == "hung_up":
+            entry["reason"] = event.reason
+            self._open_calls.discard(event.call)
+        else:
+            entry |= {"key": event.key, "outcome": outcome}
+        self._events.append(entry)
 
     def upload(self) -> None:
         emu = self._emu
@@ -131,6 +151,8 @@ class Uplink:
             "parent": self._parent,
             "frame": emu.frame,
             "inputs": self._inputs,
+            "events": self._events,
+            "open_calls": sorted(self._open_calls),  # the server takes the other calls it thinks connected as lost
             "metadata": {
                 "player": read_player_name(emu),
                 "position": read_position(emu),
@@ -142,4 +164,5 @@ class Uplink:
         self._server.upload(snapshot_id, snapshot, emu.save_state())
         self._parent = snapshot_id
         self._inputs = []
+        self._events = []
         self._last = None  # the next segment starts by stating its key mask
