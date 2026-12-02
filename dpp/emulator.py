@@ -42,10 +42,12 @@ class Emulator:
             if vf == ffi.NULL or not self._native.loadSave(self._native, vf):
                 raise OSError(f"cannot open save file {save}")
         core.reset()
-        # reset() reallocates work RAM, so the block pointers are only valid after it.
-        self._blocks = {base: self._block(block_id) for base, block_id in _BLOCKS.items()}
 
     def _block(self, block_id: int):
+        # Ask mGBA every time rather than caching: blocks move. reset() reallocates work RAM,
+        # and the first time the game writes to cartridge space (FireRed probes its clock
+        # chip a few frames after boot) mGBA copies the ROM to a new buffer and unmaps the
+        # old one, so a cached ROM pointer would segfault.
         size = ffi.new("size_t*")
         pointer = self._native.getMemoryBlock(self._native, block_id, size)
         return ffi.buffer(pointer, size[0])
@@ -73,7 +75,7 @@ class Emulator:
         """Read memory from work RAM (0x02..., 0x03...) or the ROM (0x08...)."""
         base = address & 0xFF000000
         offset = address - base
-        block = self._blocks.get(base)
+        block = self._block(_BLOCKS[base]) if base in _BLOCKS else None
         if block is None or offset + length > len(block):
             raise ValueError(f"cannot read {length} bytes at {address:#010x}")
         return block[offset : offset + length]

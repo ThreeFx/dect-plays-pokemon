@@ -76,6 +76,14 @@ def test_mon_icons_come_out_of_the_rom(emu):
     assert read_mon_icon(emu, 5000) is None
 
 
+def test_rom_stays_readable_after_the_game_writes_to_cartridge_space(emu):
+    # A few frames in, FireRed writes to its clock chip in cartridge space, and mGBA moves the ROM.
+    icon = read_mon_icon(emu, 25)
+    for _ in range(60):
+        emu.run_frame()
+    assert read_mon_icon(emu, 25) == icon
+
+
 _BLOCK_ORDERS = "GAEM GAME GEAM GEMA GMAE GMEA AGEM AGME AEGM AEMG AMGE AMEG EGAM EGMA EAGM EAMG EMGA EMAG MGAE MGEA MAGE MAEG MEGA MEAG"
 
 
