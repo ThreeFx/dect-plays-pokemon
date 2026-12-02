@@ -149,7 +149,7 @@ class Frame:
         if sync in SYNC_COLOURS:  # small on purpose: meant for the admins, not the players
             pygame.draw.circle(self._panels, SYNC_COLOURS[sync], (313 * self.unit, round(7.2 * self.unit)), round(1.3 * self.unit))
         self._text(self._small, "CALL TO PLAY", DIM, midtop=(280, 6))
-        self._text(self._huge, self._phone_number, ACCENT, midtop=(280.5, 13))
+        self._text(self._huge, self._phone_number, TEXT, midtop=(280.5, 13))
 
     def _draw_keypad(self, held: Button) -> None:
         self._panel(242, 36, 76, 68)
