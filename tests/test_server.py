@@ -250,6 +250,53 @@ def test_calls_left_connected_by_a_crashed_client_end_when_a_client_uploads_agai
     ]
 
 
+def test_the_admin_page_shows_call_totals_and_top_callers(web):
+    import re
+    import time
+
+    token, _ = _register(web)
+    _accept(web, 1)
+    now = time.time()
+    old, recent, lost = "d" * 32, "e" * 32, "f" * 32
+    events = [
+        # Two days ago, alice called for 90 seconds and pressed two keys.
+        _event("1", "connected", call=old, at=now - 2 * 86400, uri="sip:alice@example.org"),
+        _event("2", "press", call=old, at=now - 2 * 86400 + 10, key="5", outcome="queued"),
+        _event("3", "press", call=old, at=now - 2 * 86400 + 20, key="3", outcome="unbound"),
+        _event("4", "hung_up", call=old, at=now - 2 * 86400 + 90, reason="Connection reset by peer"),
+        # Ten minutes ago, bob called for an hour and two minutes and pressed one key, which was refused.
+        _event("5", "connected", call=recent, at=now - 600, uri="sip:bob@example.org"),
+        _event("6", "press", call=recent, at=now - 590, key="2", outcome="refused"),
+        _event("7", "hung_up", call=recent, at=now + 3125, reason=""),
+        # alice called again; the client crashed during the call.
+        _event("8", "connected", call=lost, at=now - 300, uri="sip:alice@example.org"),
+        _event("9", "press", call=lost, at=now - 240, key="8", outcome="queued"),
+        _event("a", "press", call=None, at=now - 200, key="9", outcome="queued"),  # the keyboard: no caller
+    ]
+    upload = _snapshot() | {"events": events, "open_calls": [lost]}
+    assert web.put(f"/api/snapshots/{ID_1}", json=upload, headers=token).status_code == 201
+    back, _ = _register(web, "back")
+    _accept(web, 2, ID_1)
+    assert web.put(f"/api/snapshots/{ID_2}", json=_snapshot(ID_1), headers=back).status_code == 201
+
+    def stats(window=None):
+        page = web.get("/" + (f"?window={window}" if window else ""), headers=ADMIN).text
+        totals = dict(re.findall(r"<dt>(.*?)</dt><dd>(.*?)</dd>", page))
+        callers = re.findall(r"<td>(sip:[^<]*)</td>\s*" + r"<td class=\"number\">([^<]*)</td>\s*" * 3, page)
+        return totals, callers
+
+    totals, callers = stats()
+    assert totals == {"Calls": "3", "Callers": "2", "Keys pressed": "4", "Average call": "21:32",
+                      "Longest call": "1:02:05", "Lost calls": "1", "Refused presses": "1"}
+    assert callers == [("sip:alice@example.org", "2", "3", "2:30"), ("sip:bob@example.org", "1", "1", "1:02:05")]
+
+    totals, callers = stats("hour")
+    assert (totals["Calls"], totals["Callers"], totals["Keys pressed"]) == ("2", "2", "2")
+    # A tie in keys and calls: the most recent caller first.
+    assert callers == [("sip:alice@example.org", "1", "1", "1:00"), ("sip:bob@example.org", "1", "1", "1:02:05")]
+    assert stats("nonsense") == stats()
+
+
 def test_a_database_from_before_the_call_tables_is_migrated(tmp_path):
     from dpp.server import _MIGRATIONS
 

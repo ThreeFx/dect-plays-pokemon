@@ -29,6 +29,11 @@
   td.party img { image-rendering: pixelated; vertical-align: middle; }
   td.party span + span::before { content: ", "; }
   a { color: #6abdff; }
+  .windows { margin: 0 0 1rem; }
+  .windows a[aria-current] { color: inherit; font-weight: 600; text-decoration: none; }
+  .totals { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: 1rem; margin: 0 0 1.25rem; }
+  .totals dt { color: #7880a0; font-size: .85rem; }
+  .totals dd { margin: 0; font-size: 1.4rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -61,6 +66,43 @@
   {{ active.name }} <span class="muted">· code {{ active.code }} · last heard from {{ active.last_seen_at }} UTC</span>
 {% else %}
   <span class="muted">No client is accepted.</span>
+{% endif %}
+</section>
+
+<h2>Calls</h2>
+<section>
+<p class="windows">
+  {%- for name, (label, _) in windows.items() %}
+  {% if not loop.first %}· {% endif %}<a href="{{ url_for('index', window=name) }}"{% if name == window %} aria-current="true"{% endif %}>{{ label }}</a>
+  {%- endfor %}
+</p>
+<dl class="totals">
+  <div><dt>Calls</dt><dd>{{ call_totals.calls }}</dd></div>
+  <div><dt>Callers</dt><dd>{{ call_totals.callers }}</dd></div>
+  <div><dt>Keys pressed</dt><dd>{{ call_totals.presses }}</dd></div>
+  <div><dt>Average call</dt><dd>{{ call_totals.average_seconds|duration }}</dd></div>
+  <div><dt>Longest call</dt><dd>{{ call_totals.longest_seconds|duration }}</dd></div>
+  <div><dt>Lost calls</dt><dd>{{ call_totals.lost }}</dd></div>
+  <div><dt>Refused presses</dt><dd>{{ call_totals.refused }}</dd></div>
+</dl>
+{% if top_callers %}
+<div class="scroll">
+<table>
+  <tr><th>Caller</th><th class="number">Calls</th><th class="number">Keys pressed</th>
+      <th class="number">Time on the line</th><th>Last call (UTC)</th></tr>
+  {% for caller in top_callers %}
+  <tr>
+    <td>{{ caller.uri }}</td>
+    <td class="number">{{ caller.calls }}</td>
+    <td class="number">{{ caller.presses }}</td>
+    <td class="number">{{ caller.seconds|duration }}</td>
+    <td>{{ caller.last_seen_at }}</td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
+{% else %}
+<p class="muted">No calls{% if window != "all" %} in this time{% endif %}. Calls reach the server with the client's snapshot uploads.</p>
 {% endif %}
 </section>
 

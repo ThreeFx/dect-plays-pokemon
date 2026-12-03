@@ -18,7 +18,7 @@ import secrets
 import sqlite3
 import struct
 import zlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
@@ -29,6 +29,9 @@ from ..firered import MON_ICON_SIZE, Rom, read_mon_icon
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_PENDING_CLIENTS = 20  # registration needs no password, so bound what strangers can queue up
 SNAPSHOTS_SHOWN = 50
+TOP_CALLERS_SHOWN = 20
+# The admin page's call statistics cover one of these: name -> (label, how far back).
+STATS_WINDOWS = {"all": ("All time", None), "day": ("Last 24 hours", timedelta(days=1)), "hour": ("Last hour", timedelta(hours=1))}
 
 _ID = re.compile(r"[0-9a-f]{32}")  # snapshot, call and event ids, chosen by the client
 _KEYS = set("0123456789*#ABCD")
@@ -156,6 +159,46 @@ def _close_lost_calls(db: sqlite3.Connection, open_calls: list[str]) -> None:
     )
 
 
+def _call_stats(db: sqlite3.Connection, since: str) -> tuple[sqlite3.Row, list[sqlite3.Row]]:
+    """Totals and the top callers, for calls started and keys pressed at or after since ("" for all time)."""
+    duration = "(julianday(ended_at) - julianday(started_at)) * 86400"  # NULL while connected
+    totals = db.execute(
+        f"""SELECT COUNT(*) AS calls, COUNT(DISTINCT caller_id) AS callers,
+                   AVG({duration}) AS average_seconds, MAX({duration}) AS longest_seconds,
+                   COUNT(*) FILTER (WHERE end_reason = 'lost') AS lost,
+                   (SELECT COUNT(*) FROM call_events WHERE kind = 'press' AND call_id IS NOT NULL AND at >= :since) AS presses,
+                   (SELECT COUNT(*) FROM call_events WHERE outcome = 'refused' AND at >= :since) AS refused
+            FROM calls WHERE started_at >= :since""",
+        {"since": since},
+    ).fetchone()
+    callers = db.execute(
+        f"""WITH window_calls AS (
+                SELECT caller_id, COUNT(*) AS calls, SUM({duration}) AS seconds
+                FROM calls WHERE started_at >= :since GROUP BY caller_id
+            ), window_presses AS (
+                SELECT k.caller_id, COUNT(*) AS presses
+                FROM call_events e JOIN calls k ON k.id = e.call_id
+                WHERE e.kind = 'press' AND e.at >= :since GROUP BY k.caller_id
+            )
+            SELECT c.uri, COALESCE(w.calls, 0) AS calls, COALESCE(p.presses, 0) AS presses,
+                   w.seconds, c.last_seen_at
+            FROM callers c LEFT JOIN window_calls w ON w.caller_id = c.id LEFT JOIN window_presses p ON p.caller_id = c.id
+            WHERE w.calls OR p.presses
+            ORDER BY presses DESC, calls DESC, c.last_seen_at DESC LIMIT :limit""",
+        {"since": since, "limit": TOP_CALLERS_SHOWN},
+    ).fetchall()
+    return totals, callers
+
+
+def _duration(seconds: float | None) -> str:
+    """Seconds as h:mm:ss or m:ss; a dash for none."""
+    if seconds is None:
+        return "–"
+    minutes, seconds = divmod(round(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
+
+
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -181,6 +224,7 @@ def create_app(database: str | Path, password: str, rom: str | Path | None = Non
     icons: dict[int, bytes] = {}  # PNG by species
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
+    app.add_template_filter(_duration, "duration")
 
     def connect() -> sqlite3.Connection:
         connection = sqlite3.connect(database)
@@ -262,12 +306,21 @@ def create_app(database: str | Path, password: str, rom: str | Path | None = Non
         totals = g.db.execute(
             "SELECT (SELECT COUNT(*) FROM snapshots) AS snapshots, (SELECT COUNT(*) FROM inputs WHERE keys != 0) AS presses"
         ).fetchone()
+        window = request.args.get("window", "all")
+        if window not in STATS_WINDOWS:
+            window = "all"
+        back = STATS_WINDOWS[window][1]
+        call_totals, top_callers = _call_stats(g.db, _time(datetime.now(timezone.utc) - back) if back else "")
         return render_template(
             "admin.html",
             pending=g.db.execute("SELECT * FROM clients WHERE status = 'pending' ORDER BY id").fetchall(),
             active=g.db.execute("SELECT * FROM clients WHERE status = 'accepted'").fetchone(),
             snapshots=snapshots,
             totals=totals,
+            windows=STATS_WINDOWS,
+            window=window,
+            call_totals=call_totals,
+            top_callers=top_callers,
             icons=game is not None,
         )
 
