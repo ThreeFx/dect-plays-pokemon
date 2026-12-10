@@ -286,15 +286,22 @@ def test_the_admin_page_shows_call_totals_and_top_callers(web):
         return totals, callers
 
     totals, callers = stats()
-    assert totals == {"Calls": "3", "Callers": "2", "Keys pressed": "4", "Average call": "21:32",
-                      "Longest call": "1:02:05", "Lost calls": "1", "Refused presses": "1"}
-    assert callers == [("sip:alice@example.org", "2", "3", "2:30"), ("sip:bob@example.org", "1", "1", "1:02:05")]
+    assert totals == {"Calls": "3", "Callers": "2", "Keys pressed": "4", "Average call": "21m 32s",
+                      "Longest call": "1h 2m 5s", "Lost calls": "1", "Refused presses": "1"}
+    assert callers == [("sip:alice@example.org", "2", "3", "2m 30s"), ("sip:bob@example.org", "1", "1", "1h 2m 5s")]
 
     totals, callers = stats("hour")
     assert (totals["Calls"], totals["Callers"], totals["Keys pressed"]) == ("2", "2", "2")
     # A tie in keys and calls: the most recent caller first.
-    assert callers == [("sip:alice@example.org", "1", "1", "1:00"), ("sip:bob@example.org", "1", "1", "1:02:05")]
+    assert callers == [("sip:alice@example.org", "1", "1", "1m 0s"), ("sip:bob@example.org", "1", "1", "1h 2m 5s")]
     assert stats("nonsense") == stats()
+
+    # The last call reads as how long ago it was, with the time itself on hover.
+    page = web.get("/", headers=ADMIN).text
+    last_calls = re.findall(r'<time datetime="([^"]*)Z" title="([^"]*) UTC">([^<]*)</time>', page)
+    assert [ago for _, _, ago in last_calls] == ["5 minutes ago", "10 minutes ago"]
+    assert all(stored == shown for stored, shown, _ in last_calls)
+    assert "Last call (UTC)" not in page
 
 
 def test_a_database_from_before_the_call_tables_is_migrated(tmp_path):
@@ -477,6 +484,19 @@ def test_the_client_reports_calls_and_which_press_made_each_input(live_server, e
 # ---- version and updates -----------------------------------------------------
 
 
+def test_durations_read_naturally():
+    from dpp.server import _duration
+
+    assert _duration(None) == "–"
+    assert _duration(0) == "0s"
+    assert _duration(38.4) == "38s"
+    assert _duration(60) == "1m 0s"
+    assert _duration(252) == "4m 12s"
+    assert _duration(3790) == "1h 3m 10s"
+    assert _duration(3605) == "1h 0m 5s"
+    assert _duration(30 * 3600) == "30h 0m 0s"
+
+
 def test_relative_times_read_naturally():
     from datetime import datetime, timedelta, timezone
 
@@ -546,3 +566,21 @@ def test_without_an_update_directory_there_is_no_update_button(web):
     assert "Version unknown." in page and "Check for updates" not in page
     assert web.post("/update", headers=ADMIN).status_code == 404
     assert web.get("/update/log", headers=ADMIN).status_code == 404
+
+
+def test_the_waiting_and_playing_clients_can_be_fetched_alone(web):
+    assert web.get("/clients").status_code == 401
+    assert "No client is accepted." in web.get("/clients", headers=ADMIN).text
+
+    first, first_code = _register(web, "first")
+    _accept(web, 1)
+    web.put(f"/api/snapshots/{ID_1}", json=_snapshot(), headers=first)
+    _, waiting_code = _register(web, "second")
+    fragment = web.get("/clients", headers=ADMIN).text
+    assert "<html" not in fragment
+    assert waiting_code in fragment and f'value="{ID_1}"' in fragment  # with the snapshots to continue from
+    assert f"code {first_code}" in fragment
+
+    page = web.get("/", headers=ADMIN).text
+    assert 'http-equiv="refresh"' not in page, "the page updates the clients itself, without reloading"
+    assert waiting_code in page and 'id="clients"' in page

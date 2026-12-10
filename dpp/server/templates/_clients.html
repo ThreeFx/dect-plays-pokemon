@@ -1,0 +1,29 @@
+<h2>Clients waiting for approval</h2>
+{% for client in pending %}
+<div class="client">
+  <span class="code">{{ client.code }}</span>
+  <span>{{ client.name }}<br><span class="muted">asked {{ client.created_at }} UTC</span></span>
+  <form method="post" action="{{ url_for('accept', client_id=client.id) }}">
+    <label for="snapshot-{{ client.id }}">Continue from</label>
+    <select name="snapshot" id="snapshot-{{ client.id }}">
+      {% for snapshot in snapshots[:20] %}
+      <option value="{{ snapshot.id }}">{{ "Most recent: " if loop.first }}{{ snapshot.created_at }}, frame {{ snapshot.frame }}</option>
+      {% endfor %}
+      <option value="">Nothing (the client's own start)</option>
+    </select>
+    <button class="accept">Accept</button>
+  </form>
+  <form method="post" action="{{ url_for('reject', client_id=client.id) }}"><button>Reject</button></form>
+</div>
+{% else %}
+<section class="muted">None. A client shows a 4-digit code on its screen while it waits; it will appear here.</section>
+{% endfor %}
+
+<h2>Playing</h2>
+<section>
+{% if active %}
+  {{ active.name }} <span class="muted">· code {{ active.code }} · last heard from {{ active.last_seen_at }} UTC</span>
+{% else %}
+  <span class="muted">No client is accepted.</span>
+{% endif %}
+</section>

@@ -193,12 +193,14 @@ def _call_stats(db: sqlite3.Connection, since: str) -> tuple[sqlite3.Row, list[s
 
 
 def _duration(seconds: float | None) -> str:
-    """Seconds as h:mm:ss or m:ss; a dash for none."""
+    """Seconds as "1h 3m 10s", "4m 0s" or "38s", from the largest unit there is; a dash for none."""
     if seconds is None:
         return "–"
     minutes, seconds = divmod(round(seconds), 60)
     hours, minutes = divmod(minutes, 60)
-    return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
+    if hours:
+        return f"{hours}h {minutes}m {seconds}s"
+    return f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
 
 
 @dataclass(frozen=True)
@@ -235,6 +237,12 @@ def _ago(moment: datetime, now: datetime) -> str:
                 return f"on {moment.day} {moment:%b %Y}"
             return f"{count} {unit}{'' if count == 1 else 's'} ago"
     return "just now"
+
+
+def _ago_filter(stored: str) -> str:
+    """A time as the database stores it (UTC, see _time), as how long ago it was."""
+    moment = datetime.strptime(stored, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    return _ago(moment, datetime.now(timezone.utc))
 
 
 def _update_status(log: Path) -> tuple[str, datetime] | None:
@@ -284,6 +292,7 @@ def create_app(
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
     app.add_template_filter(_duration, "duration")
+    app.add_template_filter(_ago_filter, "ago")
 
     def connect() -> sqlite3.Connection:
         connection = sqlite3.connect(database)
@@ -352,6 +361,13 @@ def create_app(
 
     # ---- admin pages -------------------------------------------------------
 
+    def clients() -> dict:
+        """What the waiting and playing clients part of the admin page (_clients.html) shows."""
+        return {
+            "pending": g.db.execute("SELECT * FROM clients WHERE status = 'pending' ORDER BY id").fetchall(),
+            "active": g.db.execute("SELECT * FROM clients WHERE status = 'accepted'").fetchone(),
+        }
+
     @app.get("/")
     @admin
     def index():
@@ -372,8 +388,7 @@ def create_app(
         call_totals, top_callers = _call_stats(g.db, _time(datetime.now(timezone.utc) - back) if back else "")
         return render_template(
             "admin.html",
-            pending=g.db.execute("SELECT * FROM clients WHERE status = 'pending' ORDER BY id").fetchall(),
-            active=g.db.execute("SELECT * FROM clients WHERE status = 'accepted'").fetchone(),
+            **clients(),
             snapshots=snapshots,
             totals=totals,
             windows=STATS_WINDOWS,
@@ -406,6 +421,13 @@ def create_app(
         except OSError:
             abort(404)
         return Response(text, mimetype="text/plain")
+
+    @app.get("/clients")
+    @admin
+    def clients_fragment():
+        """The waiting and playing clients alone, which the admin page fetches to stay current."""
+        snapshots = g.db.execute("SELECT id, created_at, frame FROM snapshots ORDER BY seq DESC LIMIT 20").fetchall()
+        return render_template("_clients.html", **clients(), snapshots=snapshots)
 
     @app.get("/icons/<int:species>.png")
     @admin

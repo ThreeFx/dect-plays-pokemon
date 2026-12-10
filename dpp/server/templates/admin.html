@@ -3,8 +3,6 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-{# Reload while idle so a client asking for approval shows up; not while a form is on screen. #}
-{% if not pending %}<meta http-equiv="refresh" content="5">{% endif %}
 <title>DECT plays Pokémon</title>
 <style>
   :root { color-scheme: dark; }
@@ -43,35 +41,10 @@
 <body>
 <h1>DECT plays Pokémon</h1>
 
-<h2>Clients waiting for approval</h2>
-{% for client in pending %}
-<div class="client">
-  <span class="code">{{ client.code }}</span>
-  <span>{{ client.name }}<br><span class="muted">asked {{ client.created_at }} UTC</span></span>
-  <form method="post" action="{{ url_for('accept', client_id=client.id) }}">
-    <label for="snapshot-{{ client.id }}">Continue from</label>
-    <select name="snapshot" id="snapshot-{{ client.id }}">
-      {% for snapshot in snapshots[:20] %}
-      <option value="{{ snapshot.id }}">{{ "Most recent: " if loop.first }}{{ snapshot.created_at }}, frame {{ snapshot.frame }}</option>
-      {% endfor %}
-      <option value="">Nothing (the client's own start)</option>
-    </select>
-    <button class="accept">Accept</button>
-  </form>
-  <form method="post" action="{{ url_for('reject', client_id=client.id) }}"><button>Reject</button></form>
+<p id="clients-offline" class="failed" hidden>Cannot reach the server; retrying. The clients below may be out of date.</p>
+<div id="clients">
+{% include "_clients.html" %}
 </div>
-{% else %}
-<section class="muted">None. A client shows a 4-digit code on its screen while it waits; it will appear here.</section>
-{% endfor %}
-
-<h2>Playing</h2>
-<section>
-{% if active %}
-  {{ active.name }} <span class="muted">· code {{ active.code }} · last heard from {{ active.last_seen_at }} UTC</span>
-{% else %}
-  <span class="muted">No client is accepted.</span>
-{% endif %}
-</section>
 
 <h2>Calls</h2>
 <section>
@@ -93,14 +66,14 @@
 <div class="scroll">
 <table>
   <tr><th>Caller</th><th class="number">Calls</th><th class="number">Keys pressed</th>
-      <th class="number">Time on the line</th><th>Last call (UTC)</th></tr>
+      <th class="number">Time on the line</th><th>Last call</th></tr>
   {% for caller in top_callers %}
   <tr>
     <td>{{ caller.uri }}</td>
     <td class="number">{{ caller.calls }}</td>
     <td class="number">{{ caller.presses }}</td>
     <td class="number">{{ caller.seconds|duration }}</td>
-    <td>{{ caller.last_seen_at }}</td>
+    <td><time datetime="{{ caller.last_seen_at }}Z" title="{{ caller.last_seen_at }} UTC">{{ caller.last_seen_at|ago }}</time></td>
   </tr>
   {% endfor %}
 </table>
@@ -172,5 +145,37 @@
 {% endif %}
 {% endif %}
 </section>
+
+<script>
+// Keep the waiting and playing clients current: fetch them every few seconds and swap them in,
+// except while the admin is using one of the forms there. A snapshot already picked stays picked.
+(function () {
+  const clients = document.getElementById("clients");
+  const offline = document.getElementById("clients-offline");
+  const url = "{{ url_for('clients_fragment') }}";
+  async function refresh() {
+    if (clients.contains(document.activeElement)) return;
+    try {
+      const response = await fetch(url, {cache: "no-store"});
+      if (!response.ok) throw new Error(response.status);
+      const html = await response.text();
+      offline.hidden = true;
+      if (html === clients.dataset.html) return;
+      const picked = {};
+      for (const select of clients.querySelectorAll("select")) picked[select.id] = select.value;
+      clients.innerHTML = html;
+      clients.dataset.html = html;
+      for (const select of clients.querySelectorAll("select")) {
+        if (select.id in picked && [...select.options].some(o => o.value === picked[select.id])) {
+          select.value = picked[select.id];
+        }
+      }
+    } catch (error) {
+      offline.hidden = false;
+    }
+  }
+  setInterval(refresh, 5000);
+})();
+</script>
 </body>
 </html>
