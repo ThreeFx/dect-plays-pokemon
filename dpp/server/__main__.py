@@ -1,4 +1,8 @@
-"""Run the server: DPP_PASSWORD=... python -m dpp.server"""
+"""Run the server: DPP_PASSWORD=... python -m dpp.server
+
+The admin password comes from DPP_PASSWORD, or from the file DPP_PASSWORD_FILE names
+(how the systemd service passes it; see scripts/setup_server.sh).
+"""
 
 from __future__ import annotations
 
@@ -21,8 +25,10 @@ def main() -> None:
     args = parser.parse_args()
 
     password = os.environ.get("DPP_PASSWORD")
+    if not password and os.environ.get("DPP_PASSWORD_FILE"):
+        password = Path(os.environ["DPP_PASSWORD_FILE"]).read_text().rstrip("\n")
     if not password:
-        sys.exit("Set the admin password in the DPP_PASSWORD environment variable.")
+        sys.exit("Set the admin password in DPP_PASSWORD, or name a file holding it in DPP_PASSWORD_FILE.")
     args.database.parent.mkdir(parents=True, exist_ok=True)
     rom = args.rom if args.rom.exists() else None
     if rom is None:

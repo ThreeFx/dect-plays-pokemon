@@ -140,6 +140,36 @@ The server listens on localhost unless told otherwise (`--host 0.0.0.0`). The
 password travels as HTTP Basic auth, so across a network put the server behind
 a reverse proxy that does TLS and give the client the `https://` URL.
 
+### On its own machine
+
+`scripts/setup_server.sh` sets the server up on a Debian trixie machine: as a
+systemd service (`dpp-server`) under an unprivileged user, with Caddy in front
+for HTTPS. Caddy gets the certificate from Let's Encrypt and renews it, so the
+domain must point at the machine and ports 80 and 443 must be reachable. As
+root on the server:
+
+```sh
+git clone https://github.com/threefx/dect-plays-pokemon.git /srv/dect-plays-pokemon
+/srv/dect-plays-pokemon/scripts/setup_server.sh --domain dpp.example.org --email you@example.org
+```
+
+For Pokémon icons on the admin page, copy the ROM into the clone first
+(`scp pokemon-firered.gba root@server:/srv/dect-plays-pokemon/`); git ignores it.
+
+The first run makes up an admin password and prints it; `--new-password`
+asks for one instead (over SSH, use `ssh -t` so it can ask). The code goes to
+`/opt/dpp-server`, the database to `/var/lib/dpp-server` and the password to
+`/etc/dpp-server/password`.
+
+To update, pull and run the script again. It remembers its options, and keeps
+the database and password:
+
+```sh
+ssh root@server 'cd /srv/dect-plays-pokemon && git pull && ./scripts/setup_server.sh'
+```
+
+Logs: `journalctl -u dpp-server`, `journalctl -u caddy`.
+
 ## Raspberry Pi image
 
 ```sh
