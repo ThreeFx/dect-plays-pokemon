@@ -472,3 +472,77 @@ def test_the_client_reports_calls_and_which_press_made_each_input(live_server, e
     split = db.execute("SELECT COUNT(DISTINCT snapshot_seq) FROM inputs i JOIN call_events e ON e.id = i.event_id "
                        "WHERE e.key = '6'").fetchone()
     assert split == (2,), "the press cut by the first upload continues in the second"
+
+
+# ---- version and updates -----------------------------------------------------
+
+
+def test_relative_times_read_naturally():
+    from datetime import datetime, timedelta, timezone
+
+    from dpp.server import _ago
+
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+    assert _ago(now - timedelta(seconds=30), now) == "just now"
+    assert _ago(now - timedelta(minutes=1), now) == "1 minute ago"
+    assert _ago(now - timedelta(minutes=59), now) == "59 minutes ago"
+    assert _ago(now - timedelta(hours=2, minutes=30), now) == "2 hours ago"
+    assert _ago(now - timedelta(days=1), now) == "1 day ago"
+    assert _ago(now - timedelta(days=30), now) == "30 days ago"
+    assert _ago(datetime(2026, 9, 3, tzinfo=timezone.utc), now) == "on 3 Sep 2026"
+
+
+def test_version_comes_from_the_version_file_or_else_git(tmp_path):
+    from datetime import datetime, timezone
+
+    from dpp.server import Version, read_version
+
+    (tmp_path / "VERSION").write_text("3f373e5 1765371600\n")
+    assert read_version(tmp_path) == Version("3f373e5", datetime(2025, 12, 10, 13, 0, tzinfo=timezone.utc))
+    (tmp_path / "VERSION").write_text("garbage\n")
+    assert read_version(tmp_path) is None
+    assert read_version(tmp_path / "not-a-repository") is None
+    from conftest import ROOT
+
+    here = read_version(ROOT)  # this checkout, through git
+    assert here is not None and len(here.commit) >= 7
+
+
+def test_the_admin_page_shows_the_version_and_can_ask_for_an_update(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from dpp.server import Version
+
+    updates = tmp_path / "state"
+    updates.mkdir()
+    committed = datetime.now(timezone.utc) - timedelta(hours=3, minutes=5)
+    web = create_app(tmp_path / "server.sqlite3", "secret", version=Version("3f373e5", committed), update_dir=updates).test_client()
+
+    page = web.get("/", headers=ADMIN).text
+    assert "<code>3f373e5</code>, committed 3 hours ago" in page
+    assert committed.strftime("%Y-%m-%d %H:%M") in page
+    assert "Check for updates" in page and "Last update" not in page
+
+    assert web.post("/update").status_code == 401
+    assert web.post("/update", headers=ADMIN | {"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert web.post("/update", headers=ADMIN).status_code == 302
+    assert (updates / "update-requested").exists()
+    assert "Update requested" in web.get("/", headers=ADMIN).text
+
+    # What the update service writes, as it goes.
+    (updates / "update-requested").unlink()
+    (updates / "update.log").write_text("== Updating /srv/dect-plays-pokemon\nAlready up to date.\n== Installing packages\n")
+    assert "Last update: running" in web.get("/", headers=ADMIN).text
+    (updates / "update.log").write_text("== Updating\nfatal: unable to access GitHub\n== Failed (exit 1)\n")
+    assert "Last update: failed" in web.get("/", headers=ADMIN).text
+    (updates / "update.log").write_text("== Updating\nThe server runs.\n== Done\n")
+    assert "Last update: done" in web.get("/", headers=ADMIN).text
+    assert web.get("/update/log").status_code == 401
+    assert web.get("/update/log", headers=ADMIN).text.endswith("== Done\n")
+
+
+def test_without_an_update_directory_there_is_no_update_button(web):
+    page = web.get("/", headers=ADMIN).text
+    assert "Version unknown." in page and "Check for updates" not in page
+    assert web.post("/update", headers=ADMIN).status_code == 404
+    assert web.get("/update/log", headers=ADMIN).status_code == 404

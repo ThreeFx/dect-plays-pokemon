@@ -13,7 +13,7 @@ from pathlib import Path
 
 from waitress import serve
 
-from . import create_app
+from . import create_app, read_version
 
 
 def main() -> None:
@@ -22,6 +22,11 @@ def main() -> None:
     parser.add_argument("--rom", type=Path, default=Path("pokemon-firered.gba"), help="the game ROM, for Pokémon icons")
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on; 0.0.0.0 for all interfaces")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument(
+        "--update-dir",
+        type=Path,
+        help="let the admin page ask for updates by creating update-requested here (see scripts/setup_server.sh)",
+    )
     args = parser.parse_args()
 
     password = os.environ.get("DPP_PASSWORD")
@@ -34,7 +39,9 @@ def main() -> None:
     if rom is None:
         print(f"no ROM at {args.rom}: the admin page will show party names instead of icons")
     print(f"listening on http://{args.host}:{args.port}, database {args.database}")
-    serve(create_app(args.database, password, rom), host=args.host, port=args.port)
+    version = read_version(Path(__file__).resolve().parent.parent.parent)
+    app = create_app(args.database, password, rom, version, args.update_dir)
+    serve(app, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

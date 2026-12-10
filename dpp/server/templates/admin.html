@@ -13,12 +13,15 @@
   h1 { font-size: 1.3rem; }
   h2 { font-size: 1rem; margin: 2rem 0 .5rem; color: #7880a0; text-transform: uppercase; letter-spacing: .08em; }
   section, .client { background: #1b1f30; border-radius: .5rem; padding: 1rem; }
+  section > :first-child { margin-top: 0; }
+  section > :last-child { margin-bottom: 0; }
   .client { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; align-items: center; margin-bottom: .75rem; }
   .code { font: bold 1.6rem ui-monospace, monospace; color: #f05830; letter-spacing: .1em; }
   .muted { color: #7880a0; }
   form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: 0; }
   select, button { font: inherit; padding: .35rem .7rem; border-radius: .35rem; border: 1px solid #303752;
                    background: #303752; color: inherit; }
+  button:disabled { opacity: .55; cursor: default; }
   button.accept { background: #f05830; border-color: #f05830; font-weight: 600; }
   .scroll { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; white-space: nowrap; }
@@ -33,6 +36,7 @@
   .windows a[aria-current] { color: inherit; font-weight: 600; text-decoration: none; }
   .totals { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: 1rem; margin: 0 0 1.25rem; }
   .totals dt { color: #7880a0; font-size: .85rem; }
+  .failed { color: #f05830; }
   .totals dd { margin: 0; font-size: 1.4rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 </style>
 </head>
@@ -137,6 +141,35 @@
   {% endfor %}
 </table>
 </div>
+{% endif %}
+</section>
+
+<h2>Server</h2>
+<section>
+<p>
+{% if version %}
+  Version <code>{{ version.commit }}</code>, committed {{ version_ago }}
+  <span class="muted">({{ version.time.strftime("%Y-%m-%d %H:%M") }} UTC)</span>
+{% else %}
+  <span class="muted">Version unknown.</span>
+{% endif %}
+</p>
+{% if updates %}
+<form method="post" action="{{ url_for('request_update') }}">
+  {% if update_requested %}
+  <button disabled>Update requested</button>
+  <span class="muted">The update starts in a moment; the server restarts when it is done, so reload this page then.</span>
+  {% else %}
+  <button>Check for updates</button>
+  {% endif %}
+</form>
+{% if last_update %}
+{% set status, changed = last_update %}
+<p class="{{ 'failed' if status == 'failed' }}">
+  Last update: {{ status }},
+  {{ changed.strftime("%Y-%m-%d %H:%M") }} UTC. <a href="{{ url_for('update_log') }}">Log</a>
+</p>
+{% endif %}
 {% endif %}
 </section>
 </body>

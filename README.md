@@ -161,12 +161,20 @@ asks for one instead (over SSH, use `ssh -t` so it can ask). The code goes to
 `/opt/dpp-server`, the database to `/var/lib/dpp-server` and the password to
 `/etc/dpp-server/password`.
 
-To update, pull and run the script again. It remembers its options, and keeps
-the database and password:
+To update, press "Check for updates" at the bottom of the admin page, or run
+the script with `--pull`. Either way it pulls the latest commit, installs it and
+restarts the server, remembering its options and keeping the database and
+password. The admin page shows the running commit and how the last update went,
+with a link to its log.
 
 ```sh
-ssh root@server 'cd /srv/dect-plays-pokemon && git pull && ./scripts/setup_server.sh'
+ssh root@server /srv/dect-plays-pokemon/scripts/setup_server.sh --pull
 ```
+
+The server itself runs without privileges, so the button only leaves a file,
+`update-requested`, in `/var/lib/dpp-server`; a systemd path unit notices it and
+runs the update as root (`dpp-server-update.service`, logging to `update.log`
+there).
 
 Logs: `journalctl -u dpp-server`, `journalctl -u caddy`.
 

@@ -17,7 +17,9 @@ import re
 import secrets
 import sqlite3
 import struct
+import subprocess
 import zlib
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -199,6 +201,53 @@ def _duration(seconds: float | None) -> str:
     return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
 
 
+@dataclass(frozen=True)
+class Version:
+    commit: str  # short hash
+    time: datetime  # commit time, UTC
+
+
+def read_version(code: Path) -> Version | None:
+    """The version of the code in this directory: the VERSION file setup_server.sh writes there, or else git."""
+    try:
+        line = (code / "VERSION").read_text()
+    except OSError:
+        try:
+            line = subprocess.run(
+                ["git", "-C", str(code), "log", "-1", "--format=%h %ct"], capture_output=True, text=True, timeout=5, check=True
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+    try:
+        commit, timestamp = line.split()
+        return Version(commit, datetime.fromtimestamp(int(timestamp), timezone.utc))
+    except ValueError:
+        return None
+
+
+def _ago(moment: datetime, now: datetime) -> str:
+    """How long ago, roughly: "just now", "5 minutes ago", "3 days ago"; older than a month, the date."""
+    seconds = (now - moment).total_seconds()
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= size:
+            count = int(seconds // size)
+            if unit == "day" and count > 30:
+                return f"on {moment.day} {moment:%b %Y}"
+            return f"{count} {unit}{'' if count == 1 else 's'} ago"
+    return "just now"
+
+
+def _update_status(log: Path) -> tuple[str, datetime] | None:
+    """How the last update went (running, done or failed) and when its log last changed; None if there was none."""
+    try:
+        text = log.read_text(errors="replace")
+        changed = datetime.fromtimestamp(log.stat().st_mtime, timezone.utc)
+    except OSError:
+        return None
+    last = text.rstrip().rpartition("\n")[2]
+    return ("done" if last == "== Done" else "failed" if last.startswith("== Failed") else "running"), changed
+
+
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -214,8 +263,18 @@ def _png(rgba: bytes, size: int) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
 
 
-def create_app(database: str | Path, password: str, rom: str | Path | None = None) -> Flask:
-    """rom is the game ROM the admin page takes Pokémon icons from; without it the page shows names."""
+def create_app(
+    database: str | Path,
+    password: str,
+    rom: str | Path | None = None,
+    version: Version | None = None,
+    update_dir: Path | None = None,
+) -> Flask:
+    """rom is the game ROM the admin page takes Pokémon icons from; without it the page shows names.
+
+    version is shown on the admin page. With update_dir, the admin page can ask for an update by creating
+    update-requested there, and shows update.log from there; setup_server.sh sets up what does the update.
+    """
     if not password:
         raise ValueError("the server needs a password")
     game = Rom(rom) if rom else None
@@ -234,8 +293,8 @@ def create_app(database: str | Path, password: str, rom: str | Path | None = Non
 
     connection = connect()
     try:
-        version = connection.execute("PRAGMA user_version").fetchone()[0]
-        for number, step in enumerate(_MIGRATIONS[version:], version + 1):
+        schema_version = connection.execute("PRAGMA user_version").fetchone()[0]
+        for number, step in enumerate(_MIGRATIONS[schema_version:], schema_version + 1):
             connection.executescript(f"BEGIN; {step} PRAGMA user_version = {number}; COMMIT;")
     finally:
         connection.close()
@@ -322,7 +381,31 @@ def create_app(database: str | Path, password: str, rom: str | Path | None = Non
             call_totals=call_totals,
             top_callers=top_callers,
             icons=game is not None,
+            version=version,
+            version_ago=_ago(version.time, datetime.now(timezone.utc)) if version else None,
+            updates=update_dir is not None,
+            update_requested=update_dir is not None and (update_dir / "update-requested").exists(),
+            last_update=_update_status(update_dir / "update.log") if update_dir else None,
         )
+
+    @app.post("/update")
+    @admin
+    def request_update():
+        if update_dir is None:
+            abort(404)
+        (update_dir / "update-requested").touch()
+        return redirect(url_for("index"))
+
+    @app.get("/update/log")
+    @admin
+    def update_log():
+        if update_dir is None:
+            abort(404)
+        try:
+            text = (update_dir / "update.log").read_text(errors="replace")
+        except OSError:
+            abort(404)
+        return Response(text, mimetype="text/plain")
 
     @app.get("/icons/<int:species>.png")
     @admin
