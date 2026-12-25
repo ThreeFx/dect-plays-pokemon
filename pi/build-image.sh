@@ -1,22 +1,31 @@
 #!/usr/bin/env bash
-# Runs as root inside the build container (see scripts/make_pi_image.sh):
-# makes room in /image.img, mounts it and runs provision.sh inside it.
+# Runs as root on the build machine, in a mount namespace of its own (see
+# scripts/make_pi_image.sh): makes room in the image, mounts it and installs the
+# client: provision.sh inside it under ARM emulation, with mGBA and baresip
+# cross-compiled on the build machine in between (cross-build.sh).
+#
+#   build-image.sh IMAGE WORK CACHE
+#     IMAGE  the image file, changed in place
+#     WORK   the files to install (see make_pi_image.sh)
+#     CACHE  where the smoke test's screenshot goes
 set -euo pipefail
 
-EXTRA_SPACE=3G  # for compilers, X and the mGBA and baresip builds; the Pi grows the card to full size on first boot anyway
+EXTRA_SPACE=3G  # room for the build; the image is shrunk to what it holds afterwards
 
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends parted e2fsprogs dosfstools >/dev/null
+image=$1 work=$2 cache=$3
+# The build machine's locale may not exist in the image; this one always does.
+export LC_ALL=C.UTF-8
+here=$(cd "$(dirname "$0")" && pwd)
 
-truncate --size +$EXTRA_SPACE /image.img
-parted --script /image.img resizepart 2 100%
+truncate --size +$EXTRA_SPACE "$image"
+parted --script "$image" resizepart 2 100%
 
-target=/mnt/target
-loop=$(losetup --find --show --partscan /image.img)
+target=$(mktemp -d /tmp/dpp-image.XXXXXX)
+loop=$(losetup --find --show --partscan "$image")
 cleanup() {
     umount --recursive "$target" 2>/dev/null || true
-    losetup --detach "$loop"
+    losetup --detach "$loop" 2>/dev/null || true
+    rmdir "$target" 2>/dev/null || true
 }
 trap cleanup EXIT
 for _ in $(seq 50); do [ -b "${loop}p2" ] && break; sleep 0.1; done
@@ -49,12 +58,37 @@ mount -t tmpfs tmpfs "$target/run"
 mount --bind /etc/resolv.conf "$target/etc/resolv.conf"  # name resolution, without changing the image's file
 
 mkdir -p "$target/opt/dpp" "$target/tmp/work"
-tar -xf /work/source.tar -C "$target/opt/dpp"
-cp /work/* "$target/tmp/work/"
+tar -xf "$work/source.tar" -C "$target/opt/dpp"
+cp "$work"/* "$target/tmp/work/"
 
-chroot "$target" /bin/bash /opt/dpp/pi/provision.sh
+stage() {  # run a stage and say how long it took
+    local name=$1 start=$SECONDS
+    shift
+    "$@"
+    echo "-- $name took $(( (SECONDS - start) / 60 ))m $(( (SECONDS - start) % 60 ))s"
+}
+stage "Installing packages (emulated)" chroot "$target" /bin/bash /opt/dpp/pi/provision.sh packages
+stage "Compiling (cross)" "$here/cross-build.sh" "$target"
+stage "Finishing (emulated)" chroot "$target" /bin/bash /opt/dpp/pi/provision.sh finish
 
-install -m 644 /work/dpp.env "$target/boot/firmware/dpp.env"
-cp "$target/tmp/work/smoke-test.png" /cache/smoke-test.png
-chown --reference=/cache /cache/smoke-test.png  # not root's, like the rest of that directory
-echo "Free space left in the image: $(df -h --output=avail "$target" | tail -1 | tr -d ' ')"
+install -m 644 "$work/dpp.env" "$target/boot/firmware/dpp.env"
+cp "$target/tmp/work/smoke-test.png" "$cache/smoke-test.png"
+chown --reference="$cache" "$cache/smoke-test.png"  # not root's, like the rest of that directory
+echo "Space used in the image: $(df -h --output=used "$target" | tail -1 | tr -d ' ')"
+
+# ext4's minimum still leaves a few hundred MB free (metadata, root's reserve), and
+# the Pi grows the filesystem to the card's size on first boot.
+echo "== Shrinking the image to what it holds"
+umount --recursive "$target"
+e2fsck -f -p "${loop}p2" >/dev/null || [ $? -le 1 ]
+resize2fs -M "${loop}p2" >/dev/null 2>&1
+e2fsck -f -p "${loop}p2" >/dev/null || [ $? -le 1 ]
+resize2fs -M "${loop}p2" >/dev/null 2>&1   # a second pass estimates from the smaller filesystem
+read -r blocks block_size < <(dumpe2fs -h "${loop}p2" 2>/dev/null |
+    awk -F': *' '/^Block count/ {c = $2} /^Block size/ {s = $2} END {print c, s}')
+losetup --detach "$loop"
+# The partition ends where the filesystem now does, and the image file with it.
+start=$(partx --show --noheadings --output START --nr 2 "$image" | tr -d ' ')
+sectors=$(( blocks * block_size / 512 ))
+echo "$start,$sectors" | sfdisk --quiet --no-reread --no-tell-kernel -N 2 "$image"
+truncate --size $(( (start + sectors) * 512 )) "$image"

@@ -1,9 +1,21 @@
 #!/usr/bin/env bash
 # Runs as root inside the Raspberry Pi OS image, under ARM emulation (see
 # build-image.sh): installs the client and makes the Pi boot straight into it.
+# In two phases, with the cross build (cross-build.sh) between them:
+#   provision.sh packages   the packages the build and the client need, and the client's Python packages
+#   provision.sh finish     the rest: ROM, kiosk setup, smoke test
 set -euo pipefail
 
+trap 'echo "provision.sh: failed at line $LINENO" >&2' ERR
+
+phase=${1:-}
+[ "$phase" = packages ] || [ "$phase" = finish ] || { echo "Usage: $0 packages|finish" >&2; exit 2; }
+
 UV_VERSION=0.11.28
+# Only for the build: the sysroot the cross-compiler compiles against (headers,
+# libc6-dev), the preprocessor for mGBA's bindings and what makes the virtualenvs.
+# The finish phase removes them again.
+BUILD_PACKAGES="cpp libc6-dev python3-dev python3-venv libpng-dev zlib1g-dev libssl-dev"
 work=/tmp/work
 export DEBIAN_FRONTEND=noninteractive
 
@@ -12,25 +24,27 @@ printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
 chmod +x /usr/sbin/policy-rc.d
 trap 'rm -f /usr/sbin/policy-rc.d' EXIT
 
-echo "== Installing packages"
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends \
-    build-essential cmake git pkg-config python3-dev python3-venv libpng-dev zlib1g-dev libssl-dev \
-    xserver-xorg-core xserver-xorg-input-libinput xinit x11-xserver-utils xauth xvfb \
-    libgl1 libgl1-mesa-dri libegl1 libgles2 \
-    libx11-6 libxext6 libxrandr2 libxcursor1 libxi6 libxinerama1 libxss1 libxxf86vm1 libxkbcommon0 \
-    >/dev/null
+if [ "$phase" = packages ]; then
+    echo "== Installing packages"
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends \
+        $BUILD_PACKAGES \
+        xserver-xorg-core xserver-xorg-input-libinput xinit x11-xserver-utils xauth xvfb \
+        libgl1 libgl1-mesa-dri libegl1 libgles2 \
+        libx11-6 libxext6 libxrandr2 libxcursor1 libxi6 libxinerama1 libxss1 libxxf86vm1 libxkbcommon0 \
+        >/dev/null
 
-echo "== Installing the client"
-python3 -m venv /opt/uv
-/opt/uv/bin/pip install --quiet "uv==$UV_VERSION"
+    echo "== Installing the client's Python packages"
+    python3 -m venv /opt/uv
+    /opt/uv/bin/pip install --quiet "uv==$UV_VERSION"
+    cd /opt/dpp
+    # Use the system's Python, whose headers python3-dev provides, for the mGBA bindings.
+    UV_PYTHON_DOWNLOADS=never UV_CACHE_DIR=/tmp/uv-cache UV_LINK_MODE=copy /opt/uv/bin/uv sync --frozen --quiet
+    exit 0
+fi
+
+# mGBA and baresip are compiled in between, on the build machine (cross-build.sh).
 cd /opt/dpp
-# Use the system's Python, whose headers python3-dev provides, for the mGBA bindings.
-UV_PYTHON_DOWNLOADS=never UV_CACHE_DIR=/tmp/uv-cache UV_LINK_MODE=copy /opt/uv/bin/uv sync --frozen --quiet
-./scripts/build_mgba.sh > /tmp/mgba-build.log 2>&1 || { tail -40 /tmp/mgba-build.log; exit 1; }
-tail -1 /tmp/mgba-build.log
-./scripts/build_baresip.sh > /tmp/baresip-build.log 2>&1 || { tail -40 /tmp/baresip-build.log; exit 1; }
-tail -2 /tmp/baresip-build.log
 install -m 644 "$work/rom.gba" /opt/dpp/pokemon-firered.gba
 .venv/bin/python -m compileall -q dpp
 
@@ -90,6 +104,35 @@ if [ -f "$work/authorized_keys" ]; then
     systemctl enable --quiet ssh.service
     echo "disable_root: false" >> /etc/cloud/cloud.cfg.d/99_dpp.cfg  # or cloud-init may block root's key
 fi
+
+echo "== Removing what only the build needed"
+# Of mGBA and baresip, the client runs libmgba, its bindings and the baresip binary.
+vendor=/opt/dpp/vendor
+find $vendor -mindepth 1 -maxdepth 1 ! -name mgba-build ! -name baresip-build -exec rm -rf {} +
+find $vendor/mgba-build -mindepth 1 -maxdepth 1 ! -name 'libmgba.so*' ! -name python -exec rm -rf {} +
+find $vendor/mgba-build/python -mindepth 1 -maxdepth 1 ! -name lib -exec rm -rf {} +
+find $vendor/baresip-build -mindepth 1 -maxdepth 1 ! -name baresip -exec rm -rf {} +
+rm -rf /opt/uv
+# The libraries the compiled parts link stay, although the -dev packages that brought them go.
+owner() {  # the package a library file belongs to, if any; merged /usr means it may be listed under either path
+    local file found
+    for file in "$1" "$(realpath "$1")" "${1#/usr}" "/usr$1"; do
+        if found=$(dpkg -S "$file" 2>/dev/null); then
+            echo "${found%%:*}"
+            return 0
+        fi
+    done
+    return 0   # not from a package, e.g. one that a Python wheel brings along
+}
+libraries=$( { ldd $vendor/mgba-build/libmgba.so $vendor/mgba-build/python/lib/mgba/_pylib*.so $vendor/baresip-build/baresip
+               find /opt/dpp/.venv -name '*.so*' -type f -exec ldd {} + 2>/dev/null || true; } |
+             awk '$2 == "=>" && $3 ~ /^\// {print $3}' | sort -u)
+runtime=$(for library in $libraries; do owner "$library"; done | sort -u)
+apt-mark manual $runtime >/dev/null
+echo "Kept for the client:" $runtime
+apt-get purge -y -qq --autoremove $BUILD_PACKAGES >/dev/null
+baresip=$($vendor/baresip-build/baresip -h 2>&1 || true)   # -h exits non-zero
+[[ $baresip == "baresip v"* ]] || { echo "baresip no longer runs: $baresip" >&2; exit 1; }
 
 echo "== Smoke test: the client in a virtual X display, as the kiosk user"
 install -d -o dpp -g dpp /tmp/smoke

@@ -3,9 +3,9 @@
 # straight into the game client: Raspberry Pi OS Lite with this repository,
 # mGBA, baresip and the ROM installed.
 #
-# Needs Docker, and ARM emulation registered with the kernel (on Debian or
-# Ubuntu: the qemu-user-static package). Takes a while: everything inside the
-# image is compiled under emulation.
+# Needs root (it asks with sudo) and, on Debian: qemu-user-static for running
+# the image's programs under ARM emulation, crossbuild-essential-arm64 for
+# compiling mGBA and baresip for it, and cmake, git, parted and e2fsprogs.
 set -euo pipefail
 
 # The Raspberry Pi OS release the image is built from.
@@ -63,8 +63,11 @@ fail() { echo "$*" >&2; exit 1; }
 [[ $phone_number =~ ^[0-9]+$ ]] || fail "--phone-number must be digits."
 [[ ! $server =~ [[:space:]\'\"] ]] || fail "--server must be a plain URL."
 [[ ! $sip_account =~ [\'[:cntrl:]] ]] || fail "--sip-account must not contain single quotes or control characters."
-command -v docker >/dev/null || fail "Docker is required."
 [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] || fail "ARM emulation is not set up; install qemu-user-static."
+command -v aarch64-linux-gnu-gcc >/dev/null || fail "No ARM cross-compiler; install crossbuild-essential-arm64."
+for tool in cmake git parted resize2fs; do
+    command -v "$tool" >/dev/null || [ -x "/usr/sbin/$tool" ] || fail "$tool is required."
+done
 
 # Everything the image build reads goes into one directory that the container sees.
 work=$(mktemp -d)
@@ -111,14 +114,9 @@ DPP_SIP_ACCOUNT='$sip_account'
 ENV
 echo "$name" > "$work/hostname"
 
-# Loop devices need a privileged container that sees the host's /dev.
-docker run --rm --privileged \
-    --volume /dev:/dev \
-    --volume "$out":/image.img \
-    --volume "$work":/work:ro \
-    --volume "$cache":/cache \
-    --volume "$root/pi":/pi:ro \
-    debian:trixie-slim bash /pi/build-image.sh
+# Mounting the image needs root. In a mount namespace of its own, nothing the
+# build mounts is seen outside it, and all of it goes away when the build ends.
+sudo unshare --mount --propagation private "$root/pi/build-image.sh" "$out" "$work" "$cache"
 
 echo
 echo "The client ran inside the image; its screenshot is $cache/smoke-test.png"

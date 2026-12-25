@@ -190,11 +190,17 @@ installed. Flash it to an SD card; the Pi then boots straight into the client,
 full screen, and brings it back whenever it exits. Run the script with
 `--help` for all options.
 
-It needs Docker and ARM emulation (`qemu-user-static` on Debian or Ubuntu),
-but no root. The base image is downloaded once into `vendor/pi/`. Everything
-is compiled under emulation, so a build takes a while. At the end the script
-runs the client inside the finished image and saves what it drew as
-`vendor/pi/smoke-test.png`.
+On Debian it needs `qemu-user-static` (ARM emulation, for the image's own
+programs), `crossbuild-essential-arm64` (the ARM cross-compiler), `cmake`,
+`git` and `parted`, and asks for root with `sudo` to mount the image; the
+mounts live in a mount namespace of their own and go away with the build. The
+base image is downloaded once into `vendor/pi/`. Packages are installed inside
+the image under emulation; mGBA and baresip are cross-compiled with the image
+as the sysroot (`pi/cross-build.sh`), so a build takes a few minutes. What
+only the build needs (compilers, headers, sources) is removed again, and the
+image is shrunk to what it holds; the Pi grows it to the card's size on first
+boot. At the end the script runs the client inside the finished image and saves
+what it drew as `vendor/pi/smoke-test.png`.
 
 On the Pi:
 
