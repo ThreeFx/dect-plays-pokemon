@@ -6,9 +6,11 @@ import base64
 import dataclasses
 import json
 import queue
+import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import zlib
@@ -19,6 +21,24 @@ from .input import Button
 from .phone import PhoneEvent
 
 RETRY_SECONDS = 5
+
+
+def local_address(url: str) -> str | None:
+    """This machine's address on the way to url: what someone on its network would reach it at.
+
+    Sends nothing: connecting a UDP socket only asks the system which route and address it would use.
+    """
+    parts = urllib.parse.urlsplit(url)
+    if not parts.hostname:
+        return None
+    try:
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        family, kind, proto, _, target = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_DGRAM)[0]
+        with socket.socket(family, kind, proto) as sock:
+            sock.connect(target)
+            return sock.getsockname()[0]
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 class Server:
@@ -48,7 +68,8 @@ class Server:
     def register(self) -> str:
         """Ask to be accepted; returns the code to show so the admin can tell clients apart."""
         self._token = None
-        reply = json.loads(self._request("POST", "/api/clients", {"name": self._name}))
+        body = {"name": self._name, "address": local_address(self._url)}  # shown on the admin page
+        reply = json.loads(self._request("POST", "/api/clients", body))
         self._token = reply["token"]
         return reply["code"]
 

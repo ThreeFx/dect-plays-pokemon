@@ -586,3 +586,28 @@ def test_the_waiting_and_playing_clients_can_be_fetched_alone(web):
     page = web.get("/", headers=ADMIN).text
     assert 'http-equiv="refresh"' not in page, "the page updates the clients itself, without reloading"
     assert waiting_code in page and 'id="clients"' in page
+
+
+def test_a_client_is_shown_with_where_it_registered_from(web):
+    behind_caddy = {"X-Forwarded-For": "5.1.2.3"}  # what the reverse proxy adds; the test client is localhost
+    web.post("/api/clients", json={"name": "pi", "address": "10.42.3.17"}, headers=behind_caddy)
+    web.post("/api/clients", json={"name": "same", "address": "5.1.2.3"}, headers=behind_caddy)
+    web.post("/api/clients", json={"name": "liar", "address": "<script>"})
+    web.post("/api/clients", json={"name": "old"})  # a client from before addresses were reported
+    fragment = web.get("/clients", headers=ADMIN).text
+    assert "· 10.42.3.17 (seen from 5.1.2.3)" in fragment
+    assert "· 5.1.2.3</span>" in fragment, "the same address only once"
+    assert "&lt;script&gt;" not in fragment and "<script>" not in fragment
+    assert fragment.count("· 127.0.0.1</span>") == 2, "without a reported address, where it came from"
+
+    _accept(web, 1)
+    assert "· 10.42.3.17 (seen from 5.1.2.3) · last heard from" in web.get("/clients", headers=ADMIN).text
+
+
+def test_the_client_reports_its_address_on_the_way_to_the_server():
+    from dpp.sync import local_address
+
+    assert local_address("http://127.0.0.1:8000") == "127.0.0.1"
+    assert local_address("https://localhost") in ("127.0.0.1", "::1")
+    assert local_address("https://no-such-host.invalid") is None
+    assert local_address("not a url") is None

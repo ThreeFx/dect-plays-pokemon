@@ -12,6 +12,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import ipaddress
 import json
 import re
 import secrets
@@ -97,6 +98,11 @@ CREATE TABLE call_events (
 CREATE INDEX call_events_by_call ON call_events (call_id);
 ALTER TABLE inputs ADD COLUMN event_id TEXT REFERENCES call_events (id);  -- the press this change plays
 CREATE INDEX inputs_by_event ON inputs (event_id);
+""",
+    """
+-- Where a client was when it registered.
+ALTER TABLE clients ADD COLUMN address TEXT;    -- what it reported: its own address on the way to the server
+ALTER TABLE clients ADD COLUMN seen_from TEXT;  -- where its registration came from, as the server saw it
 """,
 ]
 
@@ -254,6 +260,24 @@ def _update_status(log: Path) -> tuple[str, datetime] | None:
         return None
     last = text.rstrip().rpartition("\n")[2]
     return ("done" if last == "== Done" else "failed" if last.startswith("== Failed") else "running"), changed
+
+
+def _ip(text) -> str | None:
+    """text as an IP address in its usual form, or None if it is not one."""
+    try:
+        return str(ipaddress.ip_address(text.strip())) if isinstance(text, str) else None
+    except ValueError:
+        return None
+
+
+def _seen_from() -> str | None:
+    """Where the current request comes from. Behind a reverse proxy on this machine (Caddy, see
+    scripts/setup_server.sh) that is localhost, and the proxy names the real sender last in X-Forwarded-For."""
+    seen = _ip(request.remote_addr)
+    forwarded = request.headers.get("X-Forwarded-For")
+    if seen and ipaddress.ip_address(seen).is_loopback and forwarded:
+        seen = _ip(forwarded.split(",")[-1]) or seen
+    return seen
 
 
 def _hash(token: str) -> str:
@@ -483,10 +507,12 @@ def create_app(
             abort(429, "too many clients are waiting for approval")
         token = secrets.token_urlsafe(32)
         code = f"{secrets.randbelow(10000):04d}"
+        address = _ip(body.get("address"))  # optional; a client that cannot tell sends none
         with g.db:
             g.db.execute(
-                "INSERT INTO clients (name, code, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)",
-                (name, code, _hash(token), _now(), _now()),
+                "INSERT INTO clients (name, code, token_hash, created_at, last_seen_at, address, seen_from)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (name, code, _hash(token), _now(), _now(), address, _seen_from()),
             )
         return jsonify(token=token, code=code), 201
 

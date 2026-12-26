@@ -1,0 +1,4 @@
+{#- Where a client was when it registered: " · 10.42.3.17 (seen from 5.1.2.3)". -#}
+{%- if client.address or client.seen_from %} · {{ client.address or client.seen_from }}
+{%- if client.address and client.seen_from and client.seen_from != client.address %} (seen from {{ client.seen_from }}){% endif %}
+{%- endif %}

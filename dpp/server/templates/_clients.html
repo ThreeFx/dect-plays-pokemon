@@ -2,7 +2,7 @@
 {% for client in pending %}
 <div class="client">
   <span class="code">{{ client.code }}</span>
-  <span>{{ client.name }}<br><span class="muted">asked {{ client.created_at }} UTC</span></span>
+  <span>{{ client.name }}<br><span class="muted">asked {{ client.created_at }} UTC{% include "_address.html" %}</span></span>
   <form method="post" action="{{ url_for('accept', client_id=client.id) }}">
     <label for="snapshot-{{ client.id }}">Continue from</label>
     <select name="snapshot" id="snapshot-{{ client.id }}">
@@ -22,7 +22,8 @@
 <h2>Playing</h2>
 <section>
 {% if active %}
-  {{ active.name }} <span class="muted">· code {{ active.code }} · last heard from {{ active.last_seen_at }} UTC</span>
+  {% set client = active %}
+  {{ active.name }} <span class="muted">· code {{ active.code }}{% include "_address.html" %} · last heard from {{ active.last_seen_at }} UTC</span>
 {% else %}
   <span class="muted">No client is accepted.</span>
 {% endif %}
