@@ -187,6 +187,8 @@ def main() -> None:
         if uplink:
             uplink.record(held, inputs.event)
         emu.run_frame(held)
+        if phone:
+            phone.send_audio(emu.audio())  # what callers hear
         stats = DEMO_STATS if args.demo_stats else read_stats(emu)
         frame.draw(window, emu.framebuffer, stats, held, server.sync_status if server else "ok")
         pygame.display.flip()

@@ -1,6 +1,9 @@
+import array
+import math
 import subprocess
 import threading
 import time
+import wave
 from pathlib import Path
 
 import pytest
@@ -74,13 +77,14 @@ def _wait_for(condition, timeout=10.0):
 
 
 class _Caller:
-    """A second baresip that calls the hotline and presses keys, like a phone would."""
+    """A second baresip that calls the hotline and presses keys, like a phone would; it records what it hears."""
 
     def __init__(self, directory, name):
         self.port = free_port()
         ctrl_port = free_port()
+        self.heard = directory / "heard.wav"
         write_config(directory, f"<sip:{name}@127.0.0.1:{self.port}>;regint=0", f"127.0.0.1:{self.port}", ctrl_port,
-                     net_interface="127.0.0.1")
+                     net_interface="127.0.0.1", audio_player=str(self.heard))
         self.process = subprocess.Popen([str(BARESIP), "-f", str(directory)], stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.control = Control(ctrl_port)
@@ -145,3 +149,56 @@ def test_calls_are_answered_and_keys_reach_the_input_queue(tmp_path, monkeypatch
     connected = {e.call for e in events if e.kind == "connected"}
     assert len(connected) == 2
     assert sorted(e.call for e in events if e.kind == "hung_up") == sorted(connected)
+
+
+def _tone(heard: Path) -> tuple[float, float]:
+    """Loudness (RMS) and frequency of a recording, leaving out its first half second."""
+    with wave.open(str(heard)) as recording:
+        rate = recording.getframerate()
+        samples = array.array("h")
+        samples.frombytes(recording.readframes(recording.getnframes()))
+    samples = samples[rate // 2 :]
+    if not samples:
+        return 0.0, 0.0
+    rms = math.sqrt(sum(x * x for x in samples) / len(samples))
+    crossings = sum(1 for a, b in zip(samples, samples[1:]) if a < 0 <= b)
+    return rms, crossings * rate / len(samples)
+
+
+@pytest.mark.skipif(not BARESIP.exists(), reason="no baresip (run scripts/build_baresip.sh)")
+def test_every_caller_hears_the_game(tmp_path):
+    port = free_port()
+    phone = Phone(lambda event: None, f"<sip:dpp@127.0.0.1:{port}>;regint=0", tmp_path / "hotline", f"127.0.0.1:{port}",
+                  net_interface="127.0.0.1")
+    phone.start()
+    callers = [_Caller(tmp_path / f"caller{n}", f"caller{n}") for n in range(2)]
+    playing = threading.Event()
+
+    def play():  # a 440 Hz tone, sent the way the client sends the game's sound: about one frame at a time
+        rate, chunk, sent = 16000, 268, 0
+        start = time.monotonic()
+        while not playing.is_set():
+            samples = array.array("h", (int(8000 * math.sin(2 * math.pi * 440 * (sent + i) / rate)) for i in range(chunk)))
+            phone.send_audio(samples.tobytes())
+            sent += chunk
+            time.sleep(max(0.0, start + sent / rate - time.monotonic()))
+
+    player = threading.Thread(target=play, daemon=True)
+    player.start()
+    try:
+        for caller in callers:
+            caller.control.command("dial", f"sip:dpp@127.0.0.1:{port}")
+        assert all(caller.established.wait(10) for caller in callers), "the hotline did not answer"
+        time.sleep(2.5)
+        for caller in callers:
+            caller.control.command("hangup")
+        assert _wait_for(lambda: phone.callers == 0)
+    finally:
+        playing.set()
+        for caller in callers:
+            caller.close()
+        phone.stop()
+    for caller in callers:
+        rms, frequency = _tone(caller.heard)
+        assert rms > 1000, f"{caller.heard} is (nearly) silent: RMS {rms:.0f}"
+        assert 420 < frequency < 460, f"{caller.heard} has {frequency:.0f} Hz instead of 440"

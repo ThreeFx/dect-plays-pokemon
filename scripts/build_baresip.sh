@@ -26,11 +26,13 @@ cmake --install "$vendor/re-build" > /dev/null
 
 # baresip: one static binary with only the modules dpp/phone.py configures.
 # account/menu/ctrl_tcp: accounts file, call commands, JSON control socket;
-# g711: the codecs every phone network speaks; aufile: audio from and to files
-# instead of a sound card.
+# g711: the codecs every phone network speaks; aufile: audio to a file instead
+# of a sound card; gameaudio (ours, baresip-modules/): the game's sound as what
+# callers hear; auresamp: converts it to the codec's sampling rate.
 cmake -S "$vendor/baresip" -B "$vendor/baresip-build" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$vendor/re-install" \
-    -DSTATIC=ON -DMODULES="account;menu;ctrl_tcp;g711;aufile"
+    -DSTATIC=ON -DMODULES="account;menu;ctrl_tcp;g711;aufile;auresamp" \
+    -DAPP_MODULES_DIR="$root/baresip-modules" -DAPP_MODULES=gameaudio
 cmake --build "$vendor/baresip-build" --parallel
 
 version=$("$vendor/baresip-build/baresip" -h 2>&1 | head -1 || true)  # -h exits non-zero

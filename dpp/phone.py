@@ -1,5 +1,8 @@
 """The hotline: a baresip child process takes every call and reports calls and the keys callers press as events.
 
+Callers hear the game: send_audio() passes its sound to baresip's gameaudio module (baresip-modules/), which
+plays it into every call.
+
 baresip (built by scripts/build_baresip.sh) registers the SIP account, answers incoming calls by itself and
 reports what happens on its JSON control socket (the ctrl_tcp module, netstring framed). A background thread
 reads those events; a CALL_DTMF_START event carries the key in "param" and the call in "id".
@@ -24,6 +27,7 @@ BARESIP = Path(__file__).resolve().parent.parent / "vendor" / "baresip-build" / 
 
 RESTART_SECONDS = 5  # wait before restarting a baresip that exited
 CONNECT_SECONDS = 10  # how long a freshly started baresip may take to open its control socket
+_AUDIO_DATAGRAM = 4096  # bytes of samples per UDP datagram to baresip's gameaudio module
 
 
 @dataclass(frozen=True)
@@ -49,28 +53,49 @@ def account_line(account: str) -> str:
 
 
 def write_config(
-    directory: Path, account: str, sip_listen: str | None, ctrl_port: int, net_interface: str | None = None
+    directory: Path,
+    account: str,
+    sip_listen: str | None,
+    ctrl_port: int,
+    net_interface: str | None = None,
+    audio_port: int | None = None,
+    audio_player: str = "/dev/null",
 ) -> None:
-    """Write a baresip configuration directory (config, accounts, silence.wav) for `baresip -f directory`."""
+    """Write a baresip configuration directory (config, accounts, silence.wav) for `baresip -f directory`.
+
+    With audio_port, callers hear what arrives there (see Phone.send_audio); otherwise silence. What
+    callers send is written to audio_player, a WAV file, or nowhere.
+    """
     directory.mkdir(parents=True, exist_ok=True)
-    # baresip ends a call when it has no audio source, so it plays a moment of silence; at the end of the file
-    # the call simply goes on. What callers send is written nowhere.
-    silence = directory / "silence.wav"
-    with wave.open(str(silence), "wb") as out:
-        out.setnchannels(1)
-        out.setsampwidth(2)
-        out.setframerate(8000)
-        out.writeframes(bytes(1600))
+    if audio_port is None:
+        # baresip ends a call when it has no audio source, so it plays a moment of silence; at the end of the
+        # file the call simply goes on.
+        silence = directory / "silence.wav"
+        with wave.open(str(silence), "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(8000)
+            out.writeframes(bytes(1600))
+        audio = [f"audio_source aufile,{silence}"]
+    else:
+        # The game's sound arrives at 16 kHz mono (Emulator.AUDIO_RATE); auresamp converts it for the codec.
+        audio = [
+            "audio_source gameaudio,game",  # baresip needs module,device; the device is not used
+            f"gameaudio_listen 127.0.0.1:{audio_port}",
+            "ausrc_srate 16000",
+            "ausrc_channels 1",
+        ]
     lines = [
         f"ctrl_tcp_listen 127.0.0.1:{ctrl_port}",
-        f"audio_source aufile,{silence}",
-        "audio_player aufile,/dev/null",
+        *audio,
+        f"audio_player aufile,{audio_player}",
         "call_max_calls 16",
         # By default baresip puts the other calls on hold when it answers one; held callers' keys never arrive.
         "call_hold_other_calls no",
         "statmode_default off",  # no call status line every second on the console
         "module g711.so",
         "module aufile.so",
+        *(["module gameaudio.so", "module auresamp.so"] if audio_port is not None else []),
         "module_app account.so",
         "module_app menu.so",
         "module_app ctrl_tcp.so",
@@ -87,9 +112,9 @@ def write_config(
     accounts.write_text(account_line(account) + "\n")
 
 
-def free_port() -> int:
-    """A TCP port on localhost that is free right now."""
-    with socket.socket() as sock:
+def free_port(kind: int = socket.SOCK_STREAM) -> int:
+    """A port on localhost that is free right now, for TCP or (SOCK_DGRAM) UDP."""
+    with socket.socket(socket.AF_INET, kind) as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
 
@@ -184,12 +209,25 @@ class Phone:
         self._process: subprocess.Popen | None = None
         self._control: Control | None = None
         self._thread: threading.Thread | None = None
+        self._audio = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._audio_port: int | None = None  # where the running baresip takes the game's sound
 
     @property
     def callers(self) -> int:
         """How many calls are connected right now."""
         with self._lock:
             return len(self._calls)
+
+    def send_audio(self, samples: bytes) -> None:
+        """Pass on the game's sound: 16-bit mono samples at 16 kHz (Emulator.audio()). Never blocks."""
+        port = self._audio_port
+        if port is None or not samples:
+            return
+        for start in range(0, len(samples), _AUDIO_DATAGRAM):
+            try:
+                self._audio.sendto(samples[start : start + _AUDIO_DATAGRAM], ("127.0.0.1", port))
+            except OSError:
+                return  # baresip is restarting; callers hear silence meanwhile
 
     def start(self) -> None:
         if not self._binary.exists():
@@ -199,6 +237,7 @@ class Phone:
 
     def stop(self) -> None:
         self._stopping.set()
+        self._audio_port = None
         if self._process and self._process.poll() is None:
             self._process.terminate()
         if self._control:
@@ -240,7 +279,11 @@ class Phone:
     def _run(self) -> None:
         while not self._stopping.is_set():
             ctrl_port = free_port()
-            write_config(self._directory, self._account, self._sip_listen, ctrl_port, self._net_interface)
+            audio_port = free_port(socket.SOCK_DGRAM)
+            write_config(
+                self._directory, self._account, self._sip_listen, ctrl_port, self._net_interface, audio_port
+            )
+            self._audio_port = audio_port
             command = [str(self._binary), "-f", str(self._directory)]
             if shutil.which("setpriv"):
                 # Linux ends baresip when this thread goes, even if the client is killed outright; otherwise an

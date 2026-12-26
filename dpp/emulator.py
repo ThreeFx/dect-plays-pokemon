@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from array import array
 from pathlib import Path
 
 import mgba.core
@@ -24,6 +25,7 @@ class Emulator:
     WIDTH = 240
     HEIGHT = 160
     FPS = 16777216 / 280896  # GBA clock / cycles per frame, about 59.73
+    AUDIO_RATE = 16000  # samples per second of audio()
 
     def __init__(self, rom: str | Path, save: str | Path | None = None):
         mgba.log.silence()
@@ -42,6 +44,8 @@ class Emulator:
             if vf == ffi.NULL or not self._native.loadSave(self._native, vf):
                 raise OSError(f"cannot open save file {save}")
         core.reset()
+        self._audio = core.get_audio_channels()
+        self._audio.set_rate(self.AUDIO_RATE)
 
     def _block(self, block_id: int):
         # Ask mGBA every time rather than caching: blocks move. reset() reallocates work RAM,
@@ -65,6 +69,17 @@ class Emulator:
         """Emulate one frame with exactly these buttons held."""
         self._core.set_keys(raw=int(keys))
         self._core.run_frame()
+
+    def audio(self) -> bytes:
+        """The sound emulated since the last call, as 16-bit mono samples at AUDIO_RATE (native byte order)."""
+        count = self._audio.available
+        if not count:
+            return b""
+        stereo = ffi.new("short[]", 2 * count)
+        count = self._audio.read_into(stereo, count)
+        left_right = array("h")
+        left_right.frombytes(ffi.buffer(stereo, 4 * count))
+        return array("h", ((left + right) >> 1 for left, right in zip(left_right[::2], left_right[1::2]))).tobytes()
 
     @property
     def framebuffer(self):

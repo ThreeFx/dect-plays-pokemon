@@ -73,7 +73,14 @@ baresip that calls the first one over the loopback interface and presses keys.
 
 Keys are expected as RFC 2833 telephone-events or SIP INFO, which is how phone
 networks normally send them; tones that are only audible in the audio are not
-recognised. Callers hear silence.
+recognised.
+
+Callers hear the game. The client sends its sound to `baresip-modules/gameaudio`,
+a small baresip module of ours built into the binary, which plays it into every
+call at once. It buffers each call by itself: if the game and the phone line
+drift apart, a call drops a few samples or briefly goes silent instead of
+falling behind. The phone line is G.711, so the music sounds like it does on
+any telephone.
 
 ## Skipping the intro
 
