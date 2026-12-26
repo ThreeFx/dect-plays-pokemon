@@ -125,3 +125,21 @@ def test_start_state_is_in_oaks_lab_before_the_starter_choice(emu, rom):
     assert read_player_name(emu) == "DECT"
     assert read_position(emu) == (4, 3, 6, 4)
     assert read_stats(emu).party == ()
+
+
+def test_a_new_game_powers_on_with_an_empty_save_and_keeps_the_old_one(rom, tmp_path):
+    from dpp.__main__ import _blank_emulator
+
+    save = tmp_path / "firered.sav"
+    old = bytes([0x42]) * 0x20000  # stands in for a game saved earlier
+    save.write_bytes(old)
+    emu = _blank_emulator(rom, save)
+    assert (tmp_path / "firered.sav.bak").read_bytes() == old
+    assert not save.exists() or save.read_bytes().count(0x42) == 0
+    assert emu.frame == 0 and emu.game_code == "AGB-BPRE"
+
+    # Without an old save there is nothing to keep.
+    (tmp_path / "firered.sav.bak").unlink()
+    save.unlink(missing_ok=True)
+    _blank_emulator(rom, save)
+    assert not (tmp_path / "firered.sav.bak").exists()

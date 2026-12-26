@@ -9,7 +9,7 @@
       {% for snapshot in snapshots[:20] %}
       <option value="{{ snapshot.id }}">{{ "Most recent: " if loop.first }}{{ snapshot.created_at }}, frame {{ snapshot.frame }}</option>
       {% endfor %}
-      <option value="">Nothing (the client's own start)</option>
+      <option value="">New game (power-on, empty save)</option>
     </select>
     <button class="accept">Accept</button>
   </form>

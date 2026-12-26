@@ -579,6 +579,8 @@ def test_the_waiting_and_playing_clients_can_be_fetched_alone(web):
     fragment = web.get("/clients", headers=ADMIN).text
     assert "<html" not in fragment
     assert waiting_code in fragment and f'value="{ID_1}"' in fragment  # with the snapshots to continue from
+    assert '<option value="">New game (power-on, empty save)</option>' in fragment
+    assert "own start" not in fragment
     assert f"code {first_code}" in fragment
 
     page = web.get("/", headers=ADMIN).text

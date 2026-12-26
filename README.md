@@ -98,7 +98,7 @@ starting client continues from.
 ```sh
 uv sync --extra server
 DPP_PASSWORD=... uv run python -m dpp.server                  # http://127.0.0.1:8000
-uv run python -m dpp --server http://127.0.0.1:8000 --state data/start.state.z
+uv run python -m dpp --server http://127.0.0.1:8000
 ```
 
 1. The client registers and shows `WAITING FOR ADMIN` with a 4-digit code.
@@ -130,8 +130,11 @@ server reads from the ROM (`--rom`, by default `pokemon-firered.gba` in the
 directory it is started from). Without a ROM it lists names and levels.
 
 A client has to be accepted every time it starts. Only one client is accepted
-at a time; accepting another one stops the previous one from uploading. With
-an empty database the client starts from `--state` or from power-on.
+at a time; accepting another one stops the previous one from uploading.
+Instead of a snapshot, the admin can choose a new game: the client then powers
+on with an empty save (the save on its disk is kept as `data/firered.sav.bak`).
+With an empty database that is the only choice. `--state` only counts when
+playing without a server.
 
 The page is also how you roll back: restart the client and pick an older
 snapshot when accepting it.

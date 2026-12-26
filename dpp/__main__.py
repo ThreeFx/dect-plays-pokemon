@@ -65,6 +65,13 @@ def _await_approval(window: pygame.Surface, frame: Frame, server: Server) -> str
         pygame.time.wait(50)
 
 
+def _blank_emulator(rom: str | Path, save: Path) -> Emulator:
+    """A freshly powered-on emulator with an empty cartridge save; a previous save file is kept as .bak."""
+    if save.exists() and save.stat().st_size:
+        save.replace(save.with_name(save.name + ".bak"))
+    return Emulator(rom, save)
+
+
 def _handle_events(events: queue.SimpleQueue[PhoneEvent], inputs: InputQueue, uplink: Uplink | None) -> None:
     """Queue the buttons of waiting presses, and log every waiting event for the server."""
     while not events.empty():
@@ -87,12 +94,12 @@ def main() -> None:
     parser.add_argument("--phone-number", default="7653", help="the hotline's extension shown on screen")
     parser.add_argument("--size", default="1280x720", help="window size, WIDTHxHEIGHT")
     parser.add_argument("--fullscreen", action="store_true")
-    parser.add_argument("--state", type=Path, help="start from this state file (see dpp.start_state)")
+    parser.add_argument("--state", type=Path, help="start from this state file (see dpp.start_state); not with --server")
     parser.add_argument(
         "--server",
         metavar="URL",
-        help="wait for this server's admin to accept us, continue from the snapshot it names (if it has none, "
-        "from --state or power-on), and upload snapshots to it",
+        help="wait for this server's admin to accept us, continue from the snapshot it names (or start a new "
+        "game with an empty save), and upload snapshots to it",
     )
     parser.add_argument("--upload-interval", type=float, default=10, help="minutes between uploads to the server")
     parser.add_argument("--name", default=socket.gethostname(), help="what the server's admin page calls this client")
@@ -112,7 +119,9 @@ def main() -> None:
 
     args.data.mkdir(parents=True, exist_ok=True)
     emu = Emulator(args.rom, args.data / "firered.sav")
-    if args.state:
+    # With a server, the admin decides what to start from. Loading a state also replaces the
+    # cartridge save on disk, so do not do it before.
+    if args.state and not args.server:
         emu.load_state(zlib.decompress(args.state.read_bytes()))
         print(f"started from {args.state}")
 
@@ -141,6 +150,9 @@ def main() -> None:
         if start_snapshot:
             emu.load_state(server.fetch_state(start_snapshot))
             print(f"continuing from server snapshot {start_snapshot}, frame {emu.frame}")
+        else:  # the admin chose a new game: not --state, and not what the cartridge save holds
+            emu = _blank_emulator(args.rom, args.data / "firered.sav")
+            print("starting a new game: power-on with an empty save")
         uplink = Uplink(server, emu, parent=start_snapshot)
 
     # The phone reports from its own thread; the loop below handles its events, so that presses and
