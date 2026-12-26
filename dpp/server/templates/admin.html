@@ -62,14 +62,14 @@
   <div><dt>Lost calls</dt><dd>{{ call_totals.lost }}</dd></div>
   <div><dt>Refused presses</dt><dd>{{ call_totals.refused }}</dd></div>
 </dl>
-{% if top_callers %}
+{% if callers %}
 <div class="scroll">
 <table>
   <tr><th>Caller</th><th class="number">Calls</th><th class="number">Keys pressed</th>
       <th class="number">Time on the line</th><th>Last call</th></tr>
-  {% for caller in top_callers %}
+  {% for caller in callers %}
   <tr>
-    <td>{{ caller.uri }}</td>
+    <td{% if caller.uri|caller != caller.uri %} title="{{ caller.uri }}"{% endif %}>{{ caller.uri|caller }}</td>
     <td class="number">{{ caller.calls }}</td>
     <td class="number">{{ caller.presses }}</td>
     <td class="number">{{ caller.seconds|duration }}</td>

@@ -32,10 +32,13 @@ from ..firered import MON_ICON_SIZE, Rom, read_mon_icon
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_PENDING_CLIENTS = 20  # registration needs no password, so bound what strangers can queue up
 SNAPSHOTS_SHOWN = 50
-TOP_CALLERS_SHOWN = 20
+CALLERS_SHOWN = 20  # the most recent ones
+# Phones on the event's DECT network call as sip:<number>@DECT_HOST; the admin page shows just the number.
+DECT_HOST = "94.45.243.200"
 # The admin page's call statistics cover one of these: name -> (label, how far back).
 STATS_WINDOWS = {"all": ("All time", None), "day": ("Last 24 hours", timedelta(days=1)), "hour": ("Last hour", timedelta(hours=1))}
 
+_DECT_URI = re.compile(rf"sip:([^@;:]+)@{re.escape(DECT_HOST)}(?::\d+)?(?:;.*)?")
 _ID = re.compile(r"[0-9a-f]{32}")  # snapshot, call and event ids, chosen by the client
 _KEYS = set("0123456789*#ABCD")
 _OUTCOMES = {"queued", "unbound", "refused"}
@@ -168,7 +171,7 @@ def _close_lost_calls(db: sqlite3.Connection, open_calls: list[str]) -> None:
 
 
 def _call_stats(db: sqlite3.Connection, since: str) -> tuple[sqlite3.Row, list[sqlite3.Row]]:
-    """Totals and the top callers, for calls started and keys pressed at or after since ("" for all time)."""
+    """Totals and the most recent callers, for calls started and keys pressed at or after since ("" for all time)."""
     duration = "(julianday(ended_at) - julianday(started_at)) * 86400"  # NULL while connected
     totals = db.execute(
         f"""SELECT COUNT(*) AS calls, COUNT(DISTINCT caller_id) AS callers,
@@ -192,8 +195,8 @@ def _call_stats(db: sqlite3.Connection, since: str) -> tuple[sqlite3.Row, list[s
                    w.seconds, c.last_seen_at
             FROM callers c LEFT JOIN window_calls w ON w.caller_id = c.id LEFT JOIN window_presses p ON p.caller_id = c.id
             WHERE w.calls OR p.presses
-            ORDER BY presses DESC, calls DESC, c.last_seen_at DESC LIMIT :limit""",
-        {"since": since, "limit": TOP_CALLERS_SHOWN},
+            ORDER BY c.last_seen_at DESC, c.id DESC LIMIT :limit""",
+        {"since": since, "limit": CALLERS_SHOWN},
     ).fetchall()
     return totals, callers
 
@@ -243,6 +246,12 @@ def _ago(moment: datetime, now: datetime) -> str:
                 return f"on {moment.day} {moment:%b %Y}"
             return f"{count} {unit}{'' if count == 1 else 's'} ago"
     return "just now"
+
+
+def _caller_filter(uri: str) -> str:
+    """A caller's SIP URI as the admin page shows it: just the number for the DECT network's phones."""
+    match = _DECT_URI.fullmatch(uri)
+    return match.group(1) if match else uri
 
 
 def _ago_filter(stored: str) -> str:
@@ -317,6 +326,7 @@ def create_app(
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
     app.add_template_filter(_duration, "duration")
     app.add_template_filter(_ago_filter, "ago")
+    app.add_template_filter(_caller_filter, "caller")
 
     def connect() -> sqlite3.Connection:
         connection = sqlite3.connect(database)
@@ -409,7 +419,7 @@ def create_app(
         if window not in STATS_WINDOWS:
             window = "all"
         back = STATS_WINDOWS[window][1]
-        call_totals, top_callers = _call_stats(g.db, _time(datetime.now(timezone.utc) - back) if back else "")
+        call_totals, callers = _call_stats(g.db, _time(datetime.now(timezone.utc) - back) if back else "")
         return render_template(
             "admin.html",
             **clients(),
@@ -418,7 +428,7 @@ def create_app(
             windows=STATS_WINDOWS,
             window=window,
             call_totals=call_totals,
-            top_callers=top_callers,
+            callers=callers,
             icons=game is not None,
             version=version,
             version_ago=_ago(version.time, datetime.now(timezone.utc)) if version else None,

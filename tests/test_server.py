@@ -250,7 +250,7 @@ def test_calls_left_connected_by_a_crashed_client_end_when_a_client_uploads_agai
     ]
 
 
-def test_the_admin_page_shows_call_totals_and_top_callers(web):
+def test_the_admin_page_shows_call_totals_and_callers(web):
     import re
     import time
 
@@ -292,7 +292,7 @@ def test_the_admin_page_shows_call_totals_and_top_callers(web):
 
     totals, callers = stats("hour")
     assert (totals["Calls"], totals["Callers"], totals["Keys pressed"]) == ("2", "2", "2")
-    # A tie in keys and calls: the most recent caller first.
+    # The most recent caller first.
     assert callers == [("sip:alice@example.org", "1", "1", "1m 0s"), ("sip:bob@example.org", "1", "1", "1h 2m 5s")]
     assert stats("nonsense") == stats()
 
@@ -611,3 +611,38 @@ def test_the_client_reports_its_address_on_the_way_to_the_server():
     assert local_address("https://localhost") in ("127.0.0.1", "::1")
     assert local_address("https://no-such-host.invalid") is None
     assert local_address("not a url") is None
+
+
+def test_callers_are_listed_most_recent_first_and_dect_phones_by_number(web):
+    import re
+    import time
+    import uuid
+
+    from dpp.server import _caller_filter
+
+    assert _caller_filter("sip:2342@94.45.243.200") == "2342"
+    assert _caller_filter("sip:2342@94.45.243.200:5060") == "2342"
+    assert _caller_filter("sip:2342@94.45.243.200;transport=udp") == "2342"
+    assert _caller_filter("sip:2342@94.45.243.201") == "sip:2342@94.45.243.201"
+    assert _caller_filter("sip:alice@example.org") == "sip:alice@example.org"
+
+    token, _ = _register(web)
+    _accept(web, 1)
+    now = time.time()
+    events = []
+    for name, uri, ago, presses in [("1", "sip:alice@example.org", 3600, 9), ("2", "sip:2342@94.45.243.200", 60, 1),
+                                    ("3", "sip:4711@94.45.243.200", 600, 5)]:
+        call = name * 32
+        events.append(_event(name, "connected", call=call, at=now - ago, uri=uri))
+        events += [_event("0", "press", call=call, at=now - ago + i + 1, key="5", outcome="queued") | {"id": uuid.uuid4().hex}
+                   for i in range(presses)]
+    assert web.put(f"/api/snapshots/{ID_1}", json=_snapshot() | {"events": events, "open_calls": []},
+                   headers=token).status_code == 201
+
+    page = web.get("/", headers=ADMIN).text
+    rows = re.findall(r'<td( title="[^"]*")?>([^<]*)</td>\s*<td class="number">([^<]*)</td>\s*<td class="number">([^<]*)</td>', page)
+    assert [(title, shown, presses) for title, shown, _, presses in rows] == [
+        (' title="sip:2342@94.45.243.200"', "2342", "1"),  # called a minute ago
+        (' title="sip:4711@94.45.243.200"', "4711", "5"),  # ten minutes ago
+        ("", "sip:alice@example.org", "9"),                # an hour ago, although with the most keys
+    ]
