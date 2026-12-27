@@ -125,7 +125,11 @@ def main() -> None:
         emu.load_state(zlib.decompress(args.state.read_bytes()))
         print(f"started from {args.state}")
 
-    pygame.init()
+    # Only what the window needs. pygame.init() would also start the mixer, which opens the sound card and
+    # keeps a silent stream running on it: on the Pi that fills the log with ALSA underrun messages. The
+    # game's sound goes to the phone (Phone.send_audio), not to the sound card.
+    pygame.display.init()
+    pygame.font.init()
     if args.fullscreen:
         window = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
         pygame.mouse.set_visible(False)
