@@ -1,0 +1,25 @@
+Do not log the keys callers press: baresip logs every received DTMF key at
+info level, which puts what callers type into the client's log. Debug level only.
+
+diff --git a/src/call.c b/src/call.c
+index 9c14665..8a2bfee 100644
+--- a/src/call.c
++++ b/src/call.c
+@@ -377,7 +377,7 @@ static void audio_event_handler(int key, bool end, void *arg)
+ 	struct call *call = arg;
+ 	MAGIC_CHECK(call);
+ 
+-	info("received in-band DTMF event: '%c' (end=%d)\n", key, end);
++	debug("received in-band DTMF event: '%c' (end=%d)\n", key, end);
+ 
+ 	if (call->dtmfh)
+ 		call->dtmfh(call, end ? KEYCODE_REL : key, call->arg);
+@@ -2158,7 +2158,7 @@ static void sipsess_info_handler(struct sip *sip, const struct sip_msg *msg,
+ 			char s = toupper(sig.p[0]);
+ 			uint32_t duration = pl_u32(&dur);
+ 
+-			info("call: received SIP INFO DTMF: '%c' "
++			debug("call: received SIP INFO DTMF: '%c' "
+ 			     "(duration=%r)\n", s, &dur);
+ 
+ 			(void)sip_reply(sip, msg, 200, "OK");

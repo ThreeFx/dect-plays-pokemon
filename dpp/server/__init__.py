@@ -33,12 +33,12 @@ MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_PENDING_CLIENTS = 20  # registration needs no password, so bound what strangers can queue up
 SNAPSHOTS_SHOWN = 50
 CALLERS_SHOWN = 20  # the most recent ones
-# Phones on the event's DECT network call as sip:<number>@DECT_HOST; the admin page shows just the number.
-DECT_HOST = "94.45.243.200"
+# Phones on the event's DECT network call as sip:<number>@<one of these>; the admin page shows just the number.
+DECT_HOSTS = ("94.45.243.200", "voip.eventphone.de")
 # The admin page's call statistics cover one of these: name -> (label, how far back).
 STATS_WINDOWS = {"all": ("All time", None), "day": ("Last 24 hours", timedelta(days=1)), "hour": ("Last hour", timedelta(hours=1))}
 
-_DECT_URI = re.compile(rf"sip:([^@;:]+)@{re.escape(DECT_HOST)}(?::\d+)?(?:;.*)?")
+_DECT_URI = re.compile(rf"sip:([^@;:]+)@(?:{'|'.join(map(re.escape, DECT_HOSTS))})(?::\d+)?(?:;.*)?", re.IGNORECASE)
 _ID = re.compile(r"[0-9a-f]{32}")  # snapshot, call and event ids, chosen by the client
 _KEYS = set("0123456789*#ABCD")
 _OUTCOMES = {"queued", "unbound", "refused"}
@@ -178,7 +178,8 @@ def _call_stats(db: sqlite3.Connection, since: str) -> tuple[sqlite3.Row, list[s
                    AVG({duration}) AS average_seconds, MAX({duration}) AS longest_seconds,
                    COUNT(*) FILTER (WHERE end_reason = 'lost') AS lost,
                    (SELECT COUNT(*) FROM call_events WHERE kind = 'press' AND call_id IS NOT NULL AND at >= :since) AS presses,
-                   (SELECT COUNT(*) FROM call_events WHERE outcome = 'refused' AND at >= :since) AS refused
+                   (SELECT COUNT(*) FROM call_events WHERE outcome = 'refused' AND at >= :since) AS refused,
+                   (SELECT COUNT(*) FROM calls WHERE ended_at IS NULL) AS ongoing
             FROM calls WHERE started_at >= :since""",
         {"since": since},
     ).fetchone()
@@ -186,15 +187,18 @@ def _call_stats(db: sqlite3.Connection, since: str) -> tuple[sqlite3.Row, list[s
         f"""WITH window_calls AS (
                 SELECT caller_id, COUNT(*) AS calls, SUM({duration}) AS seconds
                 FROM calls WHERE started_at >= :since GROUP BY caller_id
+            ), ongoing AS (  -- started, and not ended as of the client's last upload
+                SELECT DISTINCT caller_id FROM calls WHERE ended_at IS NULL
             ), window_presses AS (
                 SELECT k.caller_id, COUNT(*) AS presses
                 FROM call_events e JOIN calls k ON k.id = e.call_id
                 WHERE e.kind = 'press' AND e.at >= :since GROUP BY k.caller_id
             )
             SELECT c.uri, COALESCE(w.calls, 0) AS calls, COALESCE(p.presses, 0) AS presses,
-                   w.seconds, c.last_seen_at
+                   w.seconds, c.last_seen_at, o.caller_id IS NOT NULL AS on_the_line
             FROM callers c LEFT JOIN window_calls w ON w.caller_id = c.id LEFT JOIN window_presses p ON p.caller_id = c.id
-            WHERE w.calls OR p.presses
+                 LEFT JOIN ongoing o ON o.caller_id = c.id
+            WHERE w.calls OR p.presses OR o.caller_id IS NOT NULL
             ORDER BY c.last_seen_at DESC, c.id DESC LIMIT :limit""",
         {"since": since, "limit": CALLERS_SHOWN},
     ).fetchall()

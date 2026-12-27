@@ -35,6 +35,7 @@
   .totals { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: 1rem; margin: 0 0 1.25rem; }
   .totals dt { color: #7880a0; font-size: .85rem; }
   .failed { color: #f05830; }
+  .live { color: #58d060; }
   .totals dd { margin: 0; font-size: 1.4rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 </style>
 </head>
@@ -54,6 +55,7 @@
   {%- endfor %}
 </p>
 <dl class="totals">
+  <div><dt>On the line</dt><dd{% if call_totals.ongoing %} class="live"{% endif %}>{{ call_totals.ongoing }}</dd></div>
   <div><dt>Calls</dt><dd>{{ call_totals.calls }}</dd></div>
   <div><dt>Callers</dt><dd>{{ call_totals.callers }}</dd></div>
   <div><dt>Keys pressed</dt><dd>{{ call_totals.presses }}</dd></div>
@@ -69,7 +71,8 @@
       <th class="number">Time on the line</th><th>Last call</th></tr>
   {% for caller in callers %}
   <tr>
-    <td{% if caller.uri|caller != caller.uri %} title="{{ caller.uri }}"{% endif %}>{{ caller.uri|caller }}</td>
+    <td{% if caller.uri|caller != caller.uri %} title="{{ caller.uri }}"{% endif %}>{{ caller.uri|caller }}
+      {%- if caller.on_the_line %} <span class="live" title="On the line: the call started and has not ended, as of the client's last upload">●</span>{% endif %}</td>
     <td class="number">{{ caller.calls }}</td>
     <td class="number">{{ caller.presses }}</td>
     <td class="number">{{ caller.seconds|duration }}</td>

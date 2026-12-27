@@ -286,7 +286,7 @@ def test_the_admin_page_shows_call_totals_and_callers(web):
         return totals, callers
 
     totals, callers = stats()
-    assert totals == {"Calls": "3", "Callers": "2", "Keys pressed": "4", "Average call": "21m 32s",
+    assert totals == {"On the line": "0", "Calls": "3", "Callers": "2", "Keys pressed": "4", "Average call": "21m 32s",
                       "Longest call": "1h 2m 5s", "Lost calls": "1", "Refused presses": "1"}
     assert callers == [("sip:alice@example.org", "2", "3", "2m 30s"), ("sip:bob@example.org", "1", "1", "1h 2m 5s")]
 
@@ -624,6 +624,9 @@ def test_callers_are_listed_most_recent_first_and_dect_phones_by_number(web):
     assert _caller_filter("sip:2342@94.45.243.200:5060") == "2342"
     assert _caller_filter("sip:2342@94.45.243.200;transport=udp") == "2342"
     assert _caller_filter("sip:2342@94.45.243.201") == "sip:2342@94.45.243.201"
+    assert _caller_filter("sip:2342@voip.eventphone.de") == "2342"
+    assert _caller_filter("sip:2342@VoIP.Eventphone.de:5060") == "2342"  # host names ignore case
+    assert _caller_filter("sip:2342@voip.eventphone.de.example.org") == "sip:2342@voip.eventphone.de.example.org"
     assert _caller_filter("sip:alice@example.org") == "sip:alice@example.org"
 
     token, _ = _register(web)
@@ -646,3 +649,33 @@ def test_callers_are_listed_most_recent_first_and_dect_phones_by_number(web):
         (' title="sip:4711@94.45.243.200"', "4711", "5"),  # ten minutes ago
         ("", "sip:alice@example.org", "9"),                # an hour ago, although with the most keys
     ]
+
+
+def test_the_admin_page_shows_who_is_on_the_line(web):
+    import re
+    import time
+
+    token, _ = _register(web)
+    _accept(web, 1)
+    now = time.time()
+    talking, gone = "a" * 32, "b" * 32
+    events = [
+        _event("1", "connected", call=talking, at=now - 7200, uri="sip:2342@voip.eventphone.de"),  # before the hour
+        _event("2", "connected", call=gone, at=now - 60, uri="sip:4711@voip.eventphone.de"),
+        _event("3", "hung_up", call=gone, at=now - 30, reason=""),
+    ]
+    upload = _snapshot() | {"events": events, "open_calls": [talking]}
+    assert web.put(f"/api/snapshots/{ID_1}", json=upload, headers=token).status_code == 201
+
+    def page(window=""):
+        return web.get("/" + (f"?window={window}" if window else ""), headers=ADMIN).text
+
+    on_the_line = re.compile(r'>(\d+) <span class="live" title="On the line')
+    assert on_the_line.findall(page()) == ["2342"]
+    assert '<dt>On the line</dt><dd class="live">1</dd>' in page()
+    assert on_the_line.findall(page("hour")) == ["2342"], "listed although the call started before the last hour"
+
+    ended = _snapshot(ID_1) | {"events": [_event("4", "hung_up", call=talking, at=now, reason="")], "open_calls": []}
+    assert web.put(f"/api/snapshots/{ID_2}", json=ended, headers=token).status_code == 201
+    assert on_the_line.findall(page()) == []
+    assert "<dt>On the line</dt><dd>0</dd>" in page()

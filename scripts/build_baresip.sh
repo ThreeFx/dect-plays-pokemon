@@ -15,6 +15,10 @@ for repo in re baresip; do
             "https://github.com/baresip/$repo.git" "$vendor/$repo"
     fi
 done
+# Our changes to baresip (patches/baresip-*.patch), also into a clone made before a patch existed.
+for patch in "$root"/patches/baresip-*.patch; do
+    git -C "$vendor/baresip" apply --reverse --check "$patch" 2>/dev/null || git -C "$vendor/baresip" apply "$patch"
+done
 
 # libre: static only, without the protocols baresip does not need here. It
 # needs OpenSSL (libssl-dev) for the hashing behind SIP authentication.

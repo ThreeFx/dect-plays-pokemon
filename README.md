@@ -63,7 +63,7 @@ keys sent as telephone-events, stays unencrypted (no SRTP).
 
 baresip's configuration is written to `data/baresip/` at every start. Its
 output, and a line for every call that connects or ends, go to the client's
-console. `--sip-listen ADDR:PORT` sets where baresip listens for SIP,
+console; the keys callers press are not logged (`patches/baresip-*.patch`). `--sip-listen ADDR:PORT` sets where baresip listens for SIP,
 `--net-interface NAME|IP` the network interface it uses. If baresip exits, it
 is restarted after 5 seconds; if the client dies, baresip goes with it.
 
