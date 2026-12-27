@@ -1,5 +1,6 @@
 import array
 import math
+import socket
 import subprocess
 import threading
 import time
@@ -83,8 +84,9 @@ class _Caller:
         self.port = free_port()
         ctrl_port = free_port()
         self.heard = directory / "heard.wav"
+        # Like a real phone, it sends audio all the time: the gameaudio source sends silence while nothing arrives.
         write_config(directory, f"<sip:{name}@127.0.0.1:{self.port}>;regint=0", f"127.0.0.1:{self.port}", ctrl_port,
-                     net_interface="127.0.0.1", audio_player=str(self.heard))
+                     net_interface="127.0.0.1", audio_port=free_port(socket.SOCK_DGRAM), audio_player=str(self.heard))
         self.process = subprocess.Popen([str(BARESIP), "-f", str(directory)], stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.control = Control(ctrl_port)
@@ -202,3 +204,35 @@ def test_every_caller_hears_the_game(tmp_path):
         rms, frequency = _tone(caller.heard)
         assert rms > 1000, f"{caller.heard} is (nearly) silent: RMS {rms:.0f}"
         assert 420 < frequency < 460, f"{caller.heard} has {frequency:.0f} Hz instead of 440"
+
+
+@pytest.mark.skipif(not BARESIP.exists(), reason="no baresip (run scripts/build_baresip.sh)")
+def test_a_call_whose_phone_vanished_is_hung_up(tmp_path):
+    import os
+    import signal
+
+    events = []
+    port = free_port()
+    phone = Phone(events.append, f"<sip:dpp@127.0.0.1:{port}>;regint=0", tmp_path / "hotline", f"127.0.0.1:{port}",
+                  net_interface="127.0.0.1", rtp_timeout=3)
+    phone.start()
+    callers = [_Caller(tmp_path / f"caller{n}", f"caller{n}") for n in range(2)]
+    try:
+        for caller in callers:
+            caller.control.command("dial", f"sip:dpp@127.0.0.1:{port}")
+        assert all(caller.established.wait(10) for caller in callers), "the hotline did not answer"
+        assert _wait_for(lambda: phone.callers == 2)
+        time.sleep(1)  # audio has flowed both ways
+
+        # The first caller's phone vanishes: no more audio, and no hang-up either.
+        os.kill(callers[0].process.pid, signal.SIGSTOP)
+        assert _wait_for(lambda: phone.callers == 1, timeout=10), "the vanished call is still on the line"
+        hung_up = [e for e in events if e.kind == "hung_up"]
+        assert len(hung_up) == 1 and "rtp" in hung_up[0].reason
+        time.sleep(4)
+        assert phone.callers == 1, "the caller who is still there stays on the line"
+        os.kill(callers[0].process.pid, signal.SIGCONT)
+    finally:
+        for caller in callers:
+            caller.close()
+        phone.stop()

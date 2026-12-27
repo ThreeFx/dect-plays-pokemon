@@ -27,6 +27,9 @@ BARESIP = Path(__file__).resolve().parent.parent / "vendor" / "baresip-build" / 
 
 RESTART_SECONDS = 5  # wait before restarting a baresip that exited
 CONNECT_SECONDS = 10  # how long a freshly started baresip may take to open its control socket
+# A call that has received no audio for this long is hung up. Phones send audio all the time, even when
+# the caller is silent; without this, a phone that vanishes without hanging up stays "on the line" forever.
+RTP_TIMEOUT_SECONDS = 60
 _AUDIO_DATAGRAM = 4096  # bytes of samples per UDP datagram to baresip's gameaudio module
 
 
@@ -60,6 +63,7 @@ def write_config(
     net_interface: str | None = None,
     audio_port: int | None = None,
     audio_player: str = "/dev/null",
+    rtp_timeout: int = RTP_TIMEOUT_SECONDS,
 ) -> None:
     """Write a baresip configuration directory (config, accounts, silence.wav) for `baresip -f directory`.
 
@@ -90,6 +94,7 @@ def write_config(
         *audio,
         f"audio_player aufile,{audio_player}",
         "call_max_calls 16",
+        f"rtp_timeout {rtp_timeout}",
         # By default baresip puts the other calls on hold when it answers one; held callers' keys never arrive.
         "call_hold_other_calls no",
         "statmode_default off",  # no call status line every second on the console
@@ -196,6 +201,7 @@ class Phone:
         sip_listen: str | None = None,
         net_interface: str | None = None,
         binary: Path = BARESIP,
+        rtp_timeout: int = RTP_TIMEOUT_SECONDS,
     ):
         self._on_event = on_event
         self._account = account
@@ -203,6 +209,7 @@ class Phone:
         self._sip_listen = sip_listen
         self._net_interface = net_interface
         self._binary = binary
+        self._rtp_timeout = rtp_timeout
         self._calls: dict[str, str] = {}  # baresip's call id -> our UUID for it, for every answered call
         self._lock = threading.Lock()
         self._stopping = threading.Event()
@@ -281,7 +288,8 @@ class Phone:
             ctrl_port = free_port()
             audio_port = free_port(socket.SOCK_DGRAM)
             write_config(
-                self._directory, self._account, self._sip_listen, ctrl_port, self._net_interface, audio_port
+                self._directory, self._account, self._sip_listen, ctrl_port, self._net_interface, audio_port,
+                rtp_timeout=self._rtp_timeout,
             )
             self._audio_port = audio_port
             command = [str(self._binary), "-f", str(self._directory)]

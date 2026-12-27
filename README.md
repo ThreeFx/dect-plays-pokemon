@@ -49,7 +49,9 @@ process list, `DPP_SIP_ACCOUNT`), the client starts
 `vendor/baresip-build/baresip`, which registers the account and answers every
 call at once. Each key a caller presses is queued like the keyboard's: `2` `4`
 `6` `8` move, `5` is A, `1` is B, `7` SELECT, `9` START. Any number of callers
-can play at the same time (up to 16 calls). The account is a line of baresip's
+can play at the same time (up to 16 calls). A call that has received no audio
+for a minute is hung up: phones send audio all the time, so that is one whose
+phone vanished without hanging up. The account is a line of baresip's
 `accounts` file: the SIP address in `<>`, then `;`-separated parameters such as
 `auth_user=`, `auth_pass=`, `outbound="sip:proxy;transport=tcp"` or
 `regint=0` (do not register); `answermode=auto` is always added.
