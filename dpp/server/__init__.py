@@ -34,7 +34,7 @@ MAX_PENDING_CLIENTS = 20  # registration needs no password, so bound what strang
 SNAPSHOTS_SHOWN = 50
 CALLERS_SHOWN = 20  # the most recent ones
 # Phones on the event's DECT network call as sip:<number>@<one of these>; the admin page shows just the number.
-DECT_HOSTS = ("94.45.243.200", "voip.eventphone.de")
+DECT_HOSTS = ("94.45.243.200", "voip.eventphone.de", "[2001:67c:20a1:2243:c70:6fff:fe63:1012]")
 # The admin page's call statistics cover one of these: name -> (label, how far back).
 STATS_WINDOWS = {"all": ("All time", None), "day": ("Last 24 hours", timedelta(days=1)), "hour": ("Last hour", timedelta(hours=1))}
 

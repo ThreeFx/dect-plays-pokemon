@@ -625,6 +625,10 @@ def test_callers_are_listed_most_recent_first_and_dect_phones_by_number(web):
     assert _caller_filter("sip:2342@94.45.243.200;transport=udp") == "2342"
     assert _caller_filter("sip:2342@94.45.243.201") == "sip:2342@94.45.243.201"
     assert _caller_filter("sip:2342@voip.eventphone.de") == "2342"
+    assert _caller_filter("sip:2342@[2001:67c:20a1:2243:c70:6fff:fe63:1012]") == "2342"
+    assert _caller_filter("sip:2342@[2001:67c:20a1:2243:c70:6fff:fe63:1012]:5060") == "2342"
+    assert _caller_filter("sip:2342@[2001:67C:20A1:2243:C70:6FFF:FE63:1012]") == "2342"  # hex digits ignore case
+    assert _caller_filter("sip:2342@[2001:67c:20a1:2243:c70:6fff:fe63:1013]") == "sip:2342@[2001:67c:20a1:2243:c70:6fff:fe63:1013]"
     assert _caller_filter("sip:2342@VoIP.Eventphone.de:5060") == "2342"  # host names ignore case
     assert _caller_filter("sip:2342@voip.eventphone.de.example.org") == "sip:2342@voip.eventphone.de.example.org"
     assert _caller_filter("sip:alice@example.org") == "sip:alice@example.org"
