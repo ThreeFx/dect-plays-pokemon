@@ -16,6 +16,7 @@ UV_VERSION=0.11.28
 # libc6-dev), the preprocessor for mGBA's bindings and what makes the virtualenvs.
 # The finish phase removes them again.
 BUILD_PACKAGES="cpp libc6-dev python3-dev python3-venv libpng-dev zlib1g-dev libssl-dev"
+INITRAMFS_BUILD_CONF=/etc/initramfs-tools/conf.d/zz-dpp-build
 work=/tmp/work
 export DEBIAN_FRONTEND=noninteractive
 
@@ -25,10 +26,19 @@ chmod +x /usr/sbin/policy-rc.d
 trap 'rm -f /usr/sbin/policy-rc.d' EXIT
 
 if [ "$phase" = packages ]; then
-    echo "== Installing packages"
+    echo "== Applying updates"
+    # A kernel update rebuilds the initramfs. Raspberry Pi OS includes only the drivers of the root
+    # filesystem's device (MODULES=dep), which mkinitramfs cannot work out here, where that device is the
+    # build's loop device. Until the finish phase, take the common ones instead.
+    echo "MODULES=most" > "$INITRAMFS_BUILD_CONF"
     apt-get update -qq
+    # Keep the image's own version of a configuration file when an update brings a new one.
+    apt-get full-upgrade -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+        > /tmp/upgrade.log 2>&1 || { tail -40 /tmp/upgrade.log; exit 1; }
+    echo "== Installing packages"
+    # btop: to see what the Pi is busy with, over SSH.
     apt-get install -y -qq --no-install-recommends \
-        $BUILD_PACKAGES \
+        btop $BUILD_PACKAGES \
         xserver-xorg-core xserver-xorg-input-libinput xinit x11-xserver-utils xauth xvfb \
         libgl1 libgl1-mesa-dri libegl1 libgles2 \
         libx11-6 libxext6 libxrandr2 libxcursor1 libxi6 libxinerama1 libxss1 libxxf86vm1 libxkbcommon0 \
@@ -45,6 +55,7 @@ fi
 
 # mGBA and baresip are compiled in between, on the build machine (cross-build.sh).
 cd /opt/dpp
+rm -f "$INITRAMFS_BUILD_CONF"   # updates on the Pi itself use Raspberry Pi OS's own setting again
 install -m 644 "$work/rom.gba" /opt/dpp/pokemon-firered.gba
 .venv/bin/python -m compileall -q dpp
 
