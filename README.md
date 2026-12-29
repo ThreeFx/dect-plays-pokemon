@@ -145,6 +145,15 @@ on with an empty save (the save on its disk is kept as `data/firered.sav.bak`).
 With an empty database that is the only choice. `--state` only counts when
 playing without a server.
 
+To skip the waiting, give the server a client key (`DPP_CLIENT_KEY`, or a file
+named in `DPP_CLIENT_KEY_FILE`) and the client the same one (`DPP_CLIENT_KEY`,
+or `--client-key`). A client that registers with it is accepted at once, as if
+the admin had accepted it with the default choice: the most recent snapshot, or
+a new game if there is none. The admin page marks it "accepted with the client
+key". A client with a wrong key, or none, waits for the admin as before. Anyone
+who has the key can take over the game, so keep it like a password; every Pi
+card holds it in `dpp.env`.
+
 The page is also how you roll back: restart the client and pick an older
 snapshot when accepting it.
 
@@ -171,7 +180,9 @@ For Pokémon icons on the admin page, copy the ROM into the clone first
 The first run makes up an admin password and prints it; `--new-password`
 asks for one instead (over SSH, use `ssh -t` so it can ask). The code goes to
 `/opt/dpp-server`, the database to `/var/lib/dpp-server` and the password to
-`/etc/dpp-server/password`.
+`/etc/dpp-server/password`. `--new-client-key` makes a client key and prints it;
+it is kept in `/etc/dpp-server/client-key` (delete that file and run the script
+again to turn it off).
 
 To update, press "Check for updates" at the bottom of the admin page, or run
 the script with `--pull`. Either way it pulls the latest commit, installs it and

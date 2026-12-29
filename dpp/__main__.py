@@ -104,6 +104,13 @@ def main() -> None:
     parser.add_argument("--upload-interval", type=float, default=10, help="minutes between uploads to the server")
     parser.add_argument("--name", default=socket.gethostname(), help="what the server's admin page calls this client")
     parser.add_argument(
+        "--client-key",
+        default=os.environ.get("DPP_CLIENT_KEY"),
+        metavar="KEY",
+        help="the server's client key: with it, the server accepts us without waiting for the admin "
+        "(default: $DPP_CLIENT_KEY, which keeps it out of the process list)",
+    )
+    parser.add_argument(
         "--sip-account",
         default=os.environ.get("DPP_SIP_ACCOUNT"),
         metavar="ACCOUNT",
@@ -149,7 +156,7 @@ def main() -> None:
 
     server = uplink = None
     if args.server:
-        server = Server(args.server, args.name)
+        server = Server(args.server, args.name, args.client_key)
         start_snapshot = _await_approval(window, frame, server)
         if start_snapshot:
             emu.load_state(server.fetch_state(start_snapshot))

@@ -23,7 +23,8 @@
 <section>
 {% if active %}
   {% set client = active %}
-  {{ active.name }} <span class="muted">· code {{ active.code }}{% include "_address.html" %} · last heard from {{ active.last_seen_at }} UTC</span>
+  {{ active.name }} <span class="muted">· code {{ active.code }}{% include "_address.html" %}
+  {%- if active.accepted_by == "key" %} · accepted with the client key{% endif %} · last heard from {{ active.last_seen_at }} UTC</span>
 {% else %}
   <span class="muted">No client is accepted.</span>
 {% endif %}

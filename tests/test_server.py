@@ -683,3 +683,64 @@ def test_the_admin_page_shows_who_is_on_the_line(web):
     assert web.put(f"/api/snapshots/{ID_2}", json=ended, headers=token).status_code == 201
     assert on_the_line.findall(page()) == []
     assert "<dt>On the line</dt><dd>0</dd>" in page()
+
+
+# ---- the client key ---------------------------------------------------------------
+
+
+def test_a_client_with_the_key_is_accepted_without_the_admin(tmp_path):
+    web = create_app(tmp_path / "server.sqlite3", "secret", client_key="sesame").test_client()
+
+    def register(**body):
+        reply = web.post("/api/clients", json={"name": "pi"} | body).get_json()
+        token = {"Authorization": f"Bearer {reply['token']}"}
+        return token, web.get("/api/client", headers=token).get_json()
+
+    # With no snapshot yet, a new game.
+    first, status = register(key="sesame")
+    assert status == {"status": "accepted", "start_snapshot": None}
+    assert web.put(f"/api/snapshots/{ID_1}", json=_snapshot(), headers=first).status_code == 201
+
+    # Otherwise the most recent snapshot, and the client playing until now is out.
+    second, status = register(key="sesame")
+    assert status == {"status": "accepted", "start_snapshot": ID_1}
+    assert web.get("/api/client", headers=first).get_json()["status"] == "replaced"
+    assert "accepted with the client key" in web.get("/clients", headers=ADMIN).text
+
+    # A wrong key, or none, is the usual way: waiting for the admin.
+    assert register(key="open sesame")[1]["status"] == "pending"
+    assert register(key=["sesame"])[1]["status"] == "pending"
+    assert register()[1]["status"] == "pending"
+    assert web.get("/api/client", headers=second).get_json()["status"] == "accepted"
+
+
+def test_the_key_works_while_the_waiting_list_is_full(tmp_path):
+    web = create_app(tmp_path / "server.sqlite3", "secret", client_key="sesame").test_client()
+    for _ in range(MAX_PENDING_CLIENTS):
+        web.post("/api/clients", json={"name": "stranger"})
+    assert web.post("/api/clients", json={"name": "stranger"}).status_code == 429
+    assert web.post("/api/clients", json={"name": "pi", "key": "sesame"}).status_code == 201
+
+
+def test_without_a_key_on_the_server_every_client_waits(web):
+    token, _ = _register(web)
+    reply = web.post("/api/clients", json={"name": "pi", "key": ""}).get_json()
+    assert web.get("/api/client", headers={"Authorization": f"Bearer {reply['token']}"}).get_json()["status"] == "pending"
+    assert web.get("/api/client", headers=token).get_json()["status"] == "pending"
+
+
+def test_the_client_registers_with_its_key(tmp_path):
+    from dpp.sync import Server
+
+    app = create_app(tmp_path / "server.sqlite3", "secret", client_key="sesame")
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}"
+        with_key, without = Server(url, "pi", key="sesame"), Server(url, "pi")
+        with_key.register()
+        without.register()
+        assert with_key.poll() == ("accepted", None)
+        assert without.poll() == ("pending", None)
+    finally:
+        server.shutdown()

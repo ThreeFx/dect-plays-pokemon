@@ -30,6 +30,7 @@ email=
 rom=$root/pokemon-firered.gba
 port=8000
 new_password=false
+new_client_key=false
 pull=false
 if [ -f "$SETTINGS" ]; then
     . "$SETTINGS"
@@ -45,6 +46,8 @@ Usage: sudo $0 --domain DOMAIN [options]
                     (default: pokemon-firered.gba in the repository, if it exists)
   --port PORT       local port the server listens on behind Caddy (default: $port)
   --new-password    ask for a new admin password (the first run makes up one if not given)
+  --new-client-key  make a new client key (and print it): clients that register with it are
+                    accepted without the admin. Delete $CONFIG/client-key and run this again to stop that.
   --pull            update the repository with git pull first, then set up from it
 
 Code goes to $CODE, the password to $CONFIG/password and the database to $STATE.
@@ -59,6 +62,7 @@ while [ $# -gt 0 ]; do
         --rom) rom=$2; shift 2 ;;
         --port) port=$2; shift 2 ;;
         --new-password) new_password=true; shift ;;
+        --new-client-key) new_client_key=true; shift ;;
         --pull) pull=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
@@ -75,6 +79,7 @@ if $pull; then
     # Run the script as just pulled, not this old copy of it.
     args=(--domain "$domain" --email "$email" --rom "$rom" --port "$port")
     $new_password && args+=(--new-password)
+    $new_client_key && args+=(--new-client-key)
     trap - EXIT   # the new copy reports instead
     exec "$root/scripts/setup_server.sh" "${args[@]}"
 fi
@@ -140,6 +145,23 @@ else
     echo "Kept the one in $CONFIG/password (--new-password changes it)."
 fi
 
+echo "== Client key"
+if $new_client_key; then
+    key=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+    (umask 077 && printf '%s\n' "$key" > "$CONFIG/client-key")
+    echo "Made a new one; clients that register with it are accepted without the admin: $key"
+    echo "Give it to the clients as DPP_CLIENT_KEY (scripts/make_pi_image.sh --client-key)."
+elif [ -s "$CONFIG/client-key" ]; then
+    echo "Kept the one in $CONFIG/client-key (--new-client-key replaces it)."
+else
+    echo "None: every client waits for the admin (--new-client-key makes one)."
+fi
+client_key_lines=
+if [ -s "$CONFIG/client-key" ]; then
+    client_key_lines="LoadCredential=client-key:$CONFIG/client-key
+Environment=DPP_CLIENT_KEY_FILE=%d/client-key"
+fi
+
 echo "== Setting up the service"
 cat > "$UNIT" <<UNIT
 $MARKER
@@ -155,6 +177,7 @@ ExecStart=$CODE/.venv/bin/python -m dpp.server --database $STATE/server.sqlite3 
 # The password reaches the service as a credential: a file only it can read, not an environment variable.
 LoadCredential=password:$CONFIG/password
 Environment=DPP_PASSWORD_FILE=%d/password PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+$client_key_lines
 StateDirectory=dpp-server
 StateDirectoryMode=0750
 UMask=0027

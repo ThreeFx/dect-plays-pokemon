@@ -1,7 +1,9 @@
 """Run the server: DPP_PASSWORD=... python -m dpp.server
 
 The admin password comes from DPP_PASSWORD, or from the file DPP_PASSWORD_FILE names
-(how the systemd service passes it; see scripts/setup_server.sh).
+(how the systemd service passes it; see scripts/setup_server.sh). The same way, an optional client
+key comes from DPP_CLIENT_KEY or DPP_CLIENT_KEY_FILE: clients that register with it are accepted
+without the admin.
 """
 
 from __future__ import annotations
@@ -14,6 +16,14 @@ from pathlib import Path
 from waitress import serve
 
 from . import create_app, read_version
+
+
+def _secret(name: str) -> str | None:
+    """The value of the environment variable name, or the contents of the file that name_FILE names."""
+    value = os.environ.get(name)
+    if not value and os.environ.get(f"{name}_FILE"):
+        value = Path(os.environ[f"{name}_FILE"]).read_text().rstrip("\n")
+    return value or None
 
 
 def main() -> None:
@@ -29,9 +39,8 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    password = os.environ.get("DPP_PASSWORD")
-    if not password and os.environ.get("DPP_PASSWORD_FILE"):
-        password = Path(os.environ["DPP_PASSWORD_FILE"]).read_text().rstrip("\n")
+    password = _secret("DPP_PASSWORD")
+    client_key = _secret("DPP_CLIENT_KEY")
     if not password:
         sys.exit("Set the admin password in DPP_PASSWORD, or name a file holding it in DPP_PASSWORD_FILE.")
     args.database.parent.mkdir(parents=True, exist_ok=True)
@@ -39,8 +48,10 @@ def main() -> None:
     if rom is None:
         print(f"no ROM at {args.rom}: the admin page will show party names instead of icons")
     print(f"listening on http://{args.host}:{args.port}, database {args.database}")
+    if client_key:
+        print("clients with the client key are accepted without the admin")
     version = read_version(Path(__file__).resolve().parent.parent.parent)
-    app = create_app(args.database, password, rom, version, args.update_dir)
+    app = create_app(args.database, password, rom, version, args.update_dir, client_key)
     serve(app, host=args.host, port=args.port)
 
 

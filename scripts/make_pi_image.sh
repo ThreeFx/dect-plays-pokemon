@@ -20,6 +20,7 @@ server=
 phone_number=7653
 name=dpp-client
 sip_account=
+client_key=
 ssh_key=
 
 usage() {
@@ -32,11 +33,13 @@ Usage: $0 [options]
   --name NAME          host name and client name        (default: $name)
   --sip-account ACCT   baresip account that takes the hotline's calls, e.g.
                        '<sip:7653@sip.example.org>;auth_pass=SECRET' (default: none, keyboard only)
+  --client-key KEY     the server's client key: the server then accepts this client without the
+                       admin (default: none, the admin accepts it)
   --ssh-key FILE       public key that may log in as root over SSH (default: SSH stays off)
   --out FILE           image to write                   (default: dpp-client.img)
 
-Server, phone number, name and SIP account can be changed later in dpp.env on the card's
-boot partition. Anyone holding the card can read the SIP password there.
+Server, phone number, name, SIP account and client key can be changed later in dpp.env on the
+card's boot partition. Anyone holding the card can read the SIP password and the client key there.
 USAGE
 }
 
@@ -48,6 +51,7 @@ while [ $# -gt 0 ]; do
         --phone-number) phone_number=$2 ;;
         --name) name=$2 ;;
         --sip-account) sip_account=$2 ;;
+        --client-key) client_key=$2 ;;
         --ssh-key) ssh_key=$2 ;;
         --out) out=$2 ;;
         -h | --help) usage; exit 0 ;;
@@ -63,6 +67,7 @@ fail() { echo "$*" >&2; exit 1; }
 [[ $phone_number =~ ^[0-9]+$ ]] || fail "--phone-number must be digits."
 [[ ! $server =~ [[:space:]\'\"] ]] || fail "--server must be a plain URL."
 [[ ! $sip_account =~ [\'[:cntrl:]] ]] || fail "--sip-account must not contain single quotes or control characters."
+[[ ! $client_key =~ [\'[:cntrl:]] ]] || fail "--client-key must not contain single quotes or control characters."
 [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] || fail "ARM emulation is not set up; install qemu-user-static."
 command -v aarch64-linux-gnu-gcc >/dev/null || fail "No ARM cross-compiler; install crossbuild-essential-arm64."
 for tool in cmake git parted resize2fs; do
@@ -111,6 +116,8 @@ DPP_NAME=$name
 # The SIP account that takes the hotline's calls, as a line of baresip's accounts
 # file, e.g. '<sip:7653@sip.example.org>;auth_pass=SECRET'; empty: no phone.
 DPP_SIP_ACCOUNT='$sip_account'
+# The server's client key: with it, the server accepts this client without waiting for its admin.
+DPP_CLIENT_KEY='$client_key'
 ENV
 echo "$name" > "$work/hostname"
 

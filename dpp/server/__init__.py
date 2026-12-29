@@ -107,6 +107,9 @@ CREATE INDEX inputs_by_event ON inputs (event_id);
 ALTER TABLE clients ADD COLUMN address TEXT;    -- what it reported: its own address on the way to the server
 ALTER TABLE clients ADD COLUMN seen_from TEXT;  -- where its registration came from, as the server saw it
 """,
+    """
+ALTER TABLE clients ADD COLUMN accepted_by TEXT;  -- admin, or key: it registered with the client key
+""",
 ]
 
 
@@ -314,8 +317,12 @@ def create_app(
     rom: str | Path | None = None,
     version: Version | None = None,
     update_dir: Path | None = None,
+    client_key: str | None = None,
 ) -> Flask:
     """rom is the game ROM the admin page takes Pokémon icons from; without it the page shows names.
+
+    A client that registers with client_key is accepted at once, continuing from the most recent snapshot
+    (or with a new game, if there is none); any other client waits for the admin as usual.
 
     version is shown on the admin page. With update_dir, the admin page can ask for an update by creating
     update-requested there, and shows update.log from there; setup_server.sh sets up what does the update.
@@ -487,7 +494,8 @@ def create_app(
             # Only one client plays at a time; a previously accepted one may no longer upload.
             g.db.execute("UPDATE clients SET status = 'replaced' WHERE status = 'accepted'")
             changed = g.db.execute(
-                "UPDATE clients SET status = 'accepted', start_snapshot = ? WHERE id = ? AND status = 'pending'",
+                "UPDATE clients SET status = 'accepted', start_snapshot = ?, accepted_by = 'admin'"
+                " WHERE id = ? AND status = 'pending'",
                 (start, client_id),
             ).rowcount
             if not changed:
@@ -516,17 +524,25 @@ def create_app(
         name = body.get("name") if isinstance(body, dict) else None
         if not isinstance(name, str) or not 1 <= len(name) <= 64:
             abort(400, "name must be 1 to 64 characters")
+        key = body.get("key")
+        by_key = bool(client_key) and isinstance(key, str) and hmac.compare_digest(key.encode(), client_key.encode())
         pending = g.db.execute("SELECT COUNT(*) FROM clients WHERE status = 'pending'").fetchone()[0]
-        if pending >= MAX_PENDING_CLIENTS:
+        if pending >= MAX_PENDING_CLIENTS and not by_key:
             abort(429, "too many clients are waiting for approval")
         token = secrets.token_urlsafe(32)
         code = f"{secrets.randbelow(10000):04d}"
         address = _ip(body.get("address"))  # optional; a client that cannot tell sends none
         with g.db:
+            if by_key:  # what the admin would do by default: accept it, continuing from the most recent snapshot
+                g.db.execute("UPDATE clients SET status = 'replaced' WHERE status = 'accepted'")
+                latest = g.db.execute("SELECT id FROM snapshots ORDER BY seq DESC LIMIT 1").fetchone()
+                status, start, accepted_by = "accepted", latest["id"] if latest else None, "key"
+            else:  # a wrong key counts as none: the admin decides
+                status, start, accepted_by = "pending", None, None
             g.db.execute(
-                "INSERT INTO clients (name, code, token_hash, created_at, last_seen_at, address, seen_from)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (name, code, _hash(token), _now(), _now(), address, _seen_from()),
+                "INSERT INTO clients (name, code, token_hash, created_at, last_seen_at, address, seen_from,"
+                " status, start_snapshot, accepted_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (name, code, _hash(token), _now(), _now(), address, _seen_from(), status, start, accepted_by),
             )
         return jsonify(token=token, code=code), 201
 

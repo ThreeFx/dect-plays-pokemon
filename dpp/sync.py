@@ -44,9 +44,11 @@ def local_address(url: str) -> str | None:
 class Server:
     """One registration with the server. Uploads happen on a background thread and are retried until they succeed."""
 
-    def __init__(self, url: str, name: str):
+    def __init__(self, url: str, name: str, key: str | None = None):
+        """key is the server's client key, if it has one: with it, the server accepts us without the admin."""
         self._url = url.rstrip("/")
         self._name = name
+        self._key = key
         self._token: str | None = None
         self._uploads: queue.Queue[tuple[str, dict, bytes]] = queue.Queue()
         self._worker: threading.Thread | None = None
@@ -69,6 +71,8 @@ class Server:
         """Ask to be accepted; returns the code to show so the admin can tell clients apart."""
         self._token = None
         body = {"name": self._name, "address": local_address(self._url)}  # shown on the admin page
+        if self._key:
+            body["key"] = self._key
         reply = json.loads(self._request("POST", "/api/clients", body))
         self._token = reply["token"]
         return reply["code"]
