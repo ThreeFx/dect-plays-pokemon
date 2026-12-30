@@ -11,6 +11,7 @@
     --page: #f9f9f9; --surface: #ffffff; --text: #191919; --text-2: #666666;
     --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11, 11, 11, 0.10);
     --series: #257de0; --series-hover: #1b64be; --wash: rgba(37, 125, 224, 0.10);
+    --series-2: #f47230;
     --none: #efefef; --step-1: #b6d5f8; --step-2: #6aabf1; --step-3: #257de0; --step-4: #1b64be; --step-5: #0e3d7e;
   }
   @media (prefers-color-scheme: dark) {
@@ -19,6 +20,7 @@
       --page: #0b0b0b; --surface: #191919; --text: #efefef; --text-2: #9c9c9c;
       --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10);
       --series: #338ced; --series-hover: #6aabf1; --wash: rgba(51, 140, 237, 0.14);
+      --series-2: #e76624;
       --none: #2a2a2a; --step-1: #0e3d7e; --step-2: #1757ac; --step-3: #2370cd; --step-4: #519ced; --step-5: #9dc8f7;
     }
   }
@@ -27,6 +29,7 @@
     --page: #0b0b0b; --surface: #191919; --text: #efefef; --text-2: #9c9c9c;
     --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10);
     --series: #338ced; --series-hover: #6aabf1; --wash: rgba(51, 140, 237, 0.14);
+    --series-2: #e76624;
     --none: #2a2a2a; --step-1: #0e3d7e; --step-2: #1757ac; --step-3: #2370cd; --step-4: #519ced; --step-5: #9dc8f7;
   }
   * { box-sizing: border-box; }
@@ -77,6 +80,10 @@
   .legend span { display: inline-flex; align-items: center; gap: 6px; }
   .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
   .notes details { margin-top: 4px; }
+  h2.part { font-size: 1.2rem; margin: 32px 0 12px; }
+  .bar-2 { fill: var(--series-2); }
+  .maps { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .maps h3 { font-size: .9rem; margin: 0 0 2px; }
 </style>
 </head>
 <body>
@@ -98,6 +105,14 @@
     <section class="card" id="keys"><h2>Keys pressed</h2><p class="caption">The phone key and the button it presses.</p></section>
   </div>
   <section class="card" id="badges"><h2>Badges over time</h2><p class="caption">Gym badges in the game, from the snapshots.</p></section>
+
+  <div id="places-part" hidden>
+    <h2 class="part">Where the player was</h2>
+    <section class="card" id="place-time"><h2>Time per place</h2><p class="caption">How long the game spent in each place it names.</p></section>
+    <section class="card" id="journey"><h2>The journey</h2><p class="caption">Places reached so far; the pointer shows which one when.</p></section>
+    <section class="card" id="steps-per-hour"><h2>Steps walked per hour</h2><p class="caption">Tiles moved, a row per day.</p></section>
+    <section class="card" id="tiles"><h2>Where on the map</h2><p class="caption">Time spent on each tile, in the outdoor maps the game spent the most time in.</p><div class="maps"></div></section>
+  </div>
 </main>
 <div id="tooltip" role="tooltip"><strong></strong><span></span></div>
 
@@ -241,9 +256,10 @@ function steps(section, points, end, {height = 200, maxValue, valueFormat = numb
   const svg = el("svg", {viewBox: `0 0 ${width} ${height}`, role: "img"});
   const plotW = width - left - 8, plotH = height - top - bottom;
   const t0 = Date.parse(points[0].t), t1 = Math.max(Date.parse(end), t0 + 1);
-  const x = t => left + (Date.parse(t) - t0) / (t1 - t0) * plotW, y = v => top + plotH - v / maxValue * plotH;
+  const {top: yTop, ticks} = scale(maxValue);  // the axis goes to a round number at or above maxValue
+  const x = t => left + (Date.parse(t) - t0) / (t1 - t0) * plotW, y = v => top + plotH - v / yTop * plotH;
   const grid = el("g", {class: "grid"}, svg);
-  for (const t of scale(maxValue).ticks) {
+  for (const t of ticks) {
     el("line", {x1: left, x2: width - 8, y1: y(t), y2: y(t)}, grid);
     text(svg, left - 8, y(t) + 4, number(t), {"text-anchor": "end"});
   }
@@ -266,10 +282,42 @@ function steps(section, points, end, {height = 200, maxValue, valueFormat = numb
     const when = t0 + (at - left) / plotW * (t1 - t0);
     const point = [...points].reverse().find(p => Date.parse(p.t) <= when) || points[0];
     cross.setAttribute("x1", at); cross.setAttribute("x2", at); cross.setAttribute("visibility", "visible");
-    showTip(e, valueFormat(point.value), `${tipLabel} since ${day(point.t)} ${clock(point.t)}`);
+    showTip(e, valueFormat(point.value), point.label ? `${point.label}, ${day(point.t)} ${clock(point.t)}`
+                                                     : `${tipLabel} since ${day(point.t)} ${clock(point.t)}`);
   });
   hit.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
   section.appendChild(svg);
+}
+
+// Up to 5 steps, each about a fifth of the non-zero values (counts are lopsided: equal-width steps would
+// put nearly everything in the first), the bounds rounded to two significant digits. Zero has its own grey.
+function classes(all, format = compact) {
+  const values = all.filter(v => v > 0).sort((a, b) => a - b);
+  const round = v => { const p = 10 ** Math.max(0, Math.floor(Math.log10(v)) - 1); return Math.round(v / p) * p; };
+  const bounds = [], top = values[values.length - 1] || 0;
+  for (const q of [0.2, 0.4, 0.6, 0.8]) {
+    const b = values.length ? round(values[Math.floor(q * (values.length - 1))]) : 0;
+    if (b >= 1 && b < top && !bounds.includes(b)) bounds.push(b);
+  }
+  const count = values.length ? bounds.length + 1 : 0;
+  const step = v => v === 0 ? 0 : 1 + bounds.filter(b => v > b).length;
+  const colour = i => i === 0 ? "var(--none)" : `var(--step-${Math.round(1 + (i - 1) * 4 / Math.max(count - 1, 1))})`;
+  const lows = [1, ...bounds.map(b => b + 1)], highs = [...bounds, top], entries = [["none", 0]];
+  for (let i = 1; i <= count; i++) {
+    entries.push([lows[i - 1] === highs[i - 1] ? format(highs[i - 1]) : `${format(lows[i - 1])}–${format(highs[i - 1])}`, i]);
+  }
+  return {step, colour, entries};
+}
+function legend(section, entries, colour) {
+  const box = document.createElement("div");
+  box.className = "legend";
+  for (const [label, i] of entries) {
+    const item = document.createElement("span"), swatch = document.createElement("i");
+    swatch.style.background = colour(i);
+    item.append(swatch, document.createTextNode(label));
+    box.appendChild(item);
+  }
+  section.appendChild(box);
 }
 
 // Days × hours, the value as one of a few blue steps; days: [{date, [key]: [24 × count or null]}].
@@ -279,18 +327,7 @@ function heatmap(section, days, key, unit) {
   const height = top + days.length * cellH;
   const svg = el("svg", {viewBox: `0 0 ${width} ${height}`, role: "img"});
   section.appendChild(svg);
-  // Up to 5 steps, each about a fifth of the hours with presses (press counts are lopsided: equal-width
-  // steps would put nearly every hour in the first), the bounds rounded to two significant digits.
-  const values = days.flatMap(d => d[key]).filter(v => v > 0).sort((a, b) => a - b);
-  const round = v => { const p = 10 ** Math.max(0, Math.floor(Math.log10(v)) - 1); return Math.round(v / p) * p; };
-  const bounds = [];  // the upper bound of each step but the last
-  for (const q of [0.2, 0.4, 0.6, 0.8]) {
-    const b = values.length ? round(values[Math.floor(q * (values.length - 1))]) : 0;
-    if (b >= 1 && b < (values[values.length - 1] || 0) && !bounds.includes(b)) bounds.push(b);
-  }
-  const maxValue = values[values.length - 1] || 0, classes = values.length ? bounds.length + 1 : 0;
-  const step = v => v === 0 ? 0 : 1 + bounds.filter(b => v > b).length;
-  const colour = i => i === 0 ? "var(--none)" : `var(--step-${Math.round(1 + (i - 1) * 4 / Math.max(classes - 1, 1))})`;
+  const {step, colour, entries} = classes(days.flatMap(d => d[key]).filter(v => v !== null));
   const every = cellW < 20 ? 6 : 3;
   for (let h = 0; h < 24; h += every) text(svg, left + h * cellW + cellW / 2, 12, String(h).padStart(2, "0"), {"text-anchor": "middle"});
   days.forEach((d, row) => {
@@ -305,25 +342,67 @@ function heatmap(section, days, key, unit) {
       cell.addEventListener("pointerleave", hideTip);
     });
   });
-  const legend = document.createElement("div");
-  legend.className = "legend";
-  const entries = [["none", 0]];
-  const lows = [1, ...bounds.map(b => b + 1)], highs = [...bounds, maxValue];
-  for (let i = 1; i <= classes; i++) {
-    entries.push([lows[i - 1] === highs[i - 1] ? compact(highs[i - 1]) : `${compact(lows[i - 1])}–${compact(highs[i - 1])}`, i]);
+  legend(section, entries, colour);
+}
+
+// One map's tiles, by the time spent on each: map {name, x0, y0, width, height, seconds, cells: [[x, y, s]]}.
+function tilemap(box, map, scale) {
+  const holder = document.createElement("div"), title = document.createElement("h3"), sub = document.createElement("p");
+  title.textContent = map.name;
+  sub.className = "caption"; sub.textContent = duration(map.seconds);
+  holder.append(title, sub);
+  box.appendChild(holder);
+  const cell = Math.max(3, Math.min(12, holder.clientWidth / map.width));  // as wide as its column allows
+  const svg = el("svg", {viewBox: `0 0 ${map.width * cell} ${map.height * cell}`, role: "img",
+                         style: `max-width: ${map.width * cell}px`}, holder);
+  for (const [x, y, seconds] of map.cells) {
+    const rect = el("rect", {class: "cell", x: (x - map.x0) * cell, y: (y - map.y0) * cell, width: cell, height: cell,
+                             fill: scale.colour(scale.step(Math.round(seconds)))}, svg);
+    rect.addEventListener("pointermove", e => showTip(e, duration(seconds), `${map.name}, tile ${x}, ${y}`));
+    rect.addEventListener("pointerleave", hideTip);
   }
-  for (const [label, i] of entries) {
+}
+
+// Ranked horizontal bars of two parts each: items [{label, parts: [value, value]}], names the parts' names.
+function stackedBars(section, items, names) {
+  const width = Math.max(section.clientWidth - 40, 280), row = 30, left = Math.min(150, width * 0.38), right = 70;
+  const height = items.length * row + 4;
+  const svg = el("svg", {viewBox: `0 0 ${width} ${height}`, role: "img"});
+  section.appendChild(svg);
+  const max = Math.max(...items.map(i => i.parts[0] + i.parts[1]), 1), plotW = width - left - right;
+  items.forEach((item, i) => {
+    const y = i * row + 4, barH = 18, total = item.parts[0] + item.parts[1];
+    text(svg, 0, y + 13, item.label);
+    let x = left;
+    item.parts.forEach((value, k) => {
+      const w = value / max * plotW;
+      if (w < 0.5) return;
+      const last = k === 1 || item.parts[1] / max * plotW < 0.5, r = last ? Math.min(4, w) : 0;
+      el("path", {class: k ? "bar bar-2" : "bar", d: `M${x},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r}
+                   V${y + barH - r} Q${x + w},${y + barH} ${x + w - r},${y + barH} H${x} Z`}, svg);
+      x += w + (last ? 0 : 2);  // a 2px surface gap between the parts
+    });
+    text(svg, x + 6, y + 13, duration(total), {class: "value-label"});
+    const hit = el("rect", {class: "hit", x: 0, y: y - 4, width, height: row, tabindex: 0,
+                            "aria-label": `${item.label}: ${duration(total)}`}, svg);
+    const tip = e => showTip(e, duration(total), `${item.label}: ${names[0]} ${duration(item.parts[0])}, ${names[1]} ${duration(item.parts[1])}`);
+    hit.addEventListener("pointermove", tip); hit.addEventListener("focus", tip);
+    hit.addEventListener("pointerleave", hideTip); hit.addEventListener("blur", hideTip);
+  });
+  const key = document.createElement("div");
+  key.className = "legend";
+  names.forEach((name, k) => {
     const item = document.createElement("span"), swatch = document.createElement("i");
-    swatch.style.background = colour(i);
-    item.append(swatch, document.createTextNode(label));
-    legend.appendChild(item);
-  }
-  section.appendChild(legend);
+    swatch.style.background = k ? "var(--series-2)" : "var(--series)";
+    item.append(swatch, document.createTextNode(name));
+    key.appendChild(item);
+  });
+  section.appendChild(key);
 }
 
 // ---- the report -------------------------------------------------------------------
 function render() {
-  document.querySelectorAll("section svg, section details, section .legend").forEach(node => node.remove());
+  document.querySelectorAll("section svg, section details, section .legend, .maps > div").forEach(node => node.remove());
   if (stats.empty) {
     document.getElementById("kpis").textContent = "No calls in this database.";
     document.querySelectorAll("section, .pair").forEach(node => { node.style.display = "none"; });
@@ -344,7 +423,8 @@ function render() {
    ["Most presses in a call", number(s.most_presses)],
    ["Average presses per call", number(s.average_presses, 1)],
    ["Most callers at once", number(s.peak_on_line)],
-   ["Crashes", number(s.crashes)]].forEach(([label, value]) => {
+   ["Crashes", number(s.crashes)],
+   ...(stats.places ? [["Places visited", number(stats.places.visited)], ["Steps walked", number(stats.places.steps)]] : [])].forEach(([label, value]) => {
     const tile = document.createElement("div"), l = document.createElement("div"), v = document.createElement("div");
     tile.className = "card kpi"; l.className = "label"; v.className = "value";
     l.textContent = label; v.textContent = value;
@@ -398,6 +478,7 @@ function render() {
     bars(keys, stats.keys.map(k => ({label: `${k.key} · ${k.button}`, value: k.count})));
     table(keys, ["Key", "Presses"], stats.keys.map(k => [`${k.key} · ${k.button}`, number(k.count)]));
   }
+  if (stats.places) renderPlaces(stats.places);
   const badges = document.getElementById("badges");
   if (stats.badges.length) {
     steps(badges, stats.badges.map(b => ({t: b.t, value: b.badges})), stats.last, {maxValue: 8, tipLabel: "badges"});
@@ -406,6 +487,30 @@ function render() {
     badges.style.display = "none";
   }
 }
+function renderPlaces(places) {
+  document.getElementById("places-part").hidden = false;
+  const time = document.getElementById("place-time");
+  stackedBars(time, places.time.map(t => ({label: t.place, parts: [t.outdoors, t.indoors]})), ["outdoors", "indoors"]);
+  table(time, ["Place", "Outdoors", "Indoors"], places.time.map(t => [t.place, duration(t.outdoors), duration(t.indoors)]));
+
+  const journey = document.getElementById("journey");
+  if (places.journey.length) {
+    steps(journey, places.journey.map(j => ({t: j.t, value: j.count, label: j.place})), stats.last,
+          {maxValue: places.journey.length, tipLabel: "places"});
+    table(journey, ["Reached", "Place"], places.journey.map(j => [`${day(j.t)} ${clock(j.t)}`, j.place]));
+  }
+  const walked = document.getElementById("steps-per-hour");
+  heatmap(walked, stats.days, "steps", "steps");
+  table(walked, ["Hour", "Steps"], stats.days.flatMap((d, row) => d.steps.flatMap((v, h) =>
+    v === null ? [] : [[`Day ${row} · ${day(d.date + "T00")} ${String(h).padStart(2, "0")}:00`, number(v)]])));
+
+  const tiles = document.getElementById("tiles"), box = tiles.querySelector(".maps");
+  const scale = classes(places.maps.flatMap(m => m.cells.map(c => Math.round(c[2]))), v => duration(v));
+  places.maps.forEach(map => tilemap(box, map, scale));
+  legend(tiles, scale.entries.slice(1), scale.colour);
+  table(tiles, ["Map", "Tile", "Time"], places.maps.flatMap(m => m.cells.map(([x, y, t]) => [m.name, `${x}, ${y}`, duration(t)])));
+}
+
 render();
 let resizing;
 addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(render, 150); });

@@ -50,7 +50,7 @@ _SPECIES_EGG = 412
 # position of the block that starts with the species ("growth") for each order.
 _GROWTH_BLOCK = (0, 0, 0, 0, 0, 0, 1, 1, 2, 3, 2, 3, 1, 1, 2, 3, 2, 3, 1, 1, 2, 3, 2, 3)
 
-_CHARSET = {0x00: " ", 0xAB: "!", 0xAC: "?", 0xAD: ".", 0xAE: "-", 0xB8: ",", 0xBA: "/"}
+_CHARSET = {0x00: " ", 0x1B: "é", 0xAB: "!", 0xAC: "?", 0xAD: ".", 0xAE: "-", 0xB4: "'", 0xB8: ",", 0xBA: "/"}
 _CHARSET |= {0xA1 + i: str(i) for i in range(10)}
 _CHARSET |= {0xBB + i: chr(ord("A") + i) for i in range(26)}
 _CHARSET |= {0xD5 + i: chr(ord("a") + i) for i in range(26)}
@@ -146,6 +146,10 @@ class Rom:
     @property
     def game_code(self) -> str:
         return "AGB-" + self._data[0xAC:0xB0].decode("ascii", "replace")
+
+    @property
+    def size(self) -> int:
+        return len(self._data)
 
     def read(self, address: int, length: int) -> bytes:
         offset = address - self._BASE
@@ -247,3 +251,94 @@ DEMO_STATS = GameStats(
         PartyMon(130, "GYARADOS", 21, 0, 70),
     ),
 )
+
+
+# The places the game names (PALLET TOWN, ROUTE 1, VIRIDIAN FOREST ...): its place IDs for Kanto and the
+# Sevii Islands start at this one, and each map's header names its place and its type.
+_FIRST_PLACE = 0x58  # MAPSEC_PALLET_TOWN
+_MAP_TYPE_INDOOR = 8
+_HEADER_PLACE, _HEADER_TYPE = 0x14, 0x17
+
+
+@dataclass(frozen=True)
+class Place:
+    name: str  # as the game shows it
+    indoors: bool  # inside a building
+
+
+def read_places(rom: Rom) -> dict[tuple[int, int], Place]:
+    """Every map, by (map group, map number) as read_position gives them, and the place it belongs to.
+
+    The tables are found by searching the ROM (so either revision works) and checked against maps whose
+    place is known: Oak's lab (4.3) is in PALLET TOWN, map 3.19 is ROUTE 1.
+    """
+    data = rom.read(Rom._BASE, rom.size)
+    words = memoryview(data)[: len(data) // 4 * 4].cast("I")
+    end = Rom._BASE + len(data)
+    is_pointer = lambda value: Rom._BASE <= value < end  # noqa: E731
+    word = lambda address: words[(address - Rom._BASE) // 4]  # noqa: E731
+
+    def text(address: int) -> str:
+        return decode_text(data[address - Rom._BASE : address - Rom._BASE + 32])
+
+    # The names: a table of pointers to the text, PALLET TOWN first, VIRIDIAN CITY next.
+    encode = {char: byte for byte, char in _CHARSET.items()}
+    needle = bytes(encode[c] for c in "PALLET TOWN") + bytes([_TERMINATOR])
+    names = None
+    at = data.find(needle)
+    while at >= 0 and names is None:
+        pointer = (Rom._BASE + at).to_bytes(4, "little")
+        ref = data.find(pointer)
+        while ref >= 0:
+            if ref % 4 == 0 and is_pointer(word(Rom._BASE + ref + 4)) and text(word(Rom._BASE + ref + 4)) == "VIRIDIAN CITY":
+                names = Rom._BASE + ref
+                break
+            ref = data.find(pointer, ref + 1)
+        at = data.find(needle, at + 1)
+    if names is None:
+        raise ValueError("no table of place names in this ROM")
+    count = 0
+    while is_pointer(word(names + 4 * count)):
+        count += 1
+
+    def place_name(place: int) -> str:
+        return text(word(names + 4 * (place - _FIRST_PLACE))) if 0 <= place - _FIRST_PLACE < count else f"PLACE {place}"
+
+    def header(groups: int, group: int, number: int) -> int | None:
+        table = word(groups + 4 * group)
+        if not is_pointer(table) or not is_pointer(word(table + 4 * number)):
+            return None
+        return word(table + 4 * number) - Rom._BASE
+
+    # The maps: a table of map groups, each a table of pointers to map headers.
+    for i in range(len(words) - 64):
+        groups = Rom._BASE + 4 * i
+        if not (is_pointer(words[i]) and is_pointer(words[i + 4])):
+            continue
+        lab, route = header(groups, 4, 3), header(groups, 3, 19)
+        if lab is None or route is None or lab + 0x18 > len(data) or route + 0x18 > len(data):
+            continue
+        if place_name(data[lab + _HEADER_PLACE]) == "PALLET TOWN" and place_name(data[route + _HEADER_PLACE]) == "ROUTE 1":
+            break
+    else:
+        raise ValueError("no table of maps in this ROM")
+
+    tables = []
+    while is_pointer(word(groups + 4 * len(tables))):
+        tables.append(word(groups + 4 * len(tables)))
+    places = {}
+    for group, table in enumerate(tables):
+        next_table = min([t for t in tables if t > table], default=end)
+        number = 0
+        # A group's maps end where its table does; after the last table comes other data, so also at the
+        # first entry that is no map header: every map belongs to a named place and has a known type.
+        while table + 4 * number < next_table and is_pointer(word(table + 4 * number)):
+            h = word(table + 4 * number) - Rom._BASE
+            if h + 0x18 > len(data) or not (is_pointer(word(Rom._BASE + h)) and is_pointer(word(Rom._BASE + h + 4))):
+                break
+            place, kind = data[h + _HEADER_PLACE], data[h + _HEADER_TYPE]
+            if not 0 <= place - _FIRST_PLACE < count or kind > 9:
+                break
+            places[group, number] = Place(place_name(place), kind == _MAP_TYPE_INDOOR)
+            number += 1
+    return places

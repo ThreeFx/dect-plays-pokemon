@@ -14,6 +14,9 @@ the stored snapshot. Segments are replayed in parallel.
 The time-lapse spends its time on play: a stretch without button presses for --idle-after seconds or more
 (nights, a game left alone) is fast-forwarded through in at most --idle-seconds, dimmed, with ▶▶. The rest is sampled evenly, as many frames as make --length seconds at --fps
 (or every --every-th frame).
+
+With --positions, the replay also records where the player was, once a second of play, with the places the
+game names (from the ROM), for the statistics report (python -m dpp.stats --positions).
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import hashlib
+import json
 import math
 import os
 import shutil
@@ -31,9 +35,11 @@ import time
 import zlib
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .emulator import Emulator
+from .firered import Rom, read_places, read_position
 
 WIDTH, HEIGHT = Emulator.WIDTH, Emulator.HEIGHT
 # Around each button press, the game counts as being played: a moment before, and longer after (a press
@@ -51,12 +57,21 @@ class Segment:
     end: int
     inputs: tuple[tuple[int, int], ...]  # (frame, key mask) changes
     created_at: str
+    made: float = 0.0  # when the client made the snapshot, Unix time (the server's receipt for older ones)
+
+
+def _received(created_at: str) -> float:
+    """When the server received a snapshot, Unix time; 0 if it does not say."""
+    try:
+        return datetime.strptime(created_at, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return 0.0
 
 
 def history(database: str | Path, last: str | None = None) -> list[Segment]:
     """The segments from the start of the game to the most recent snapshot (or to `last`), oldest first."""
     db = sqlite3.connect(f"file:{Path(database).resolve()}?mode=ro", uri=True)
-    rows = {row[1]: row for row in db.execute("SELECT seq, id, parent_id, frame, created_at FROM snapshots")}
+    rows = {row[1]: row for row in db.execute("SELECT seq, id, parent_id, frame, created_at, metadata FROM snapshots")}
     if not rows:
         return []
     snapshot = last or max(rows.values())[1]
@@ -66,10 +81,11 @@ def history(database: str | Path, last: str | None = None) -> list[Segment]:
         snapshot = rows[snapshot][2]
     chain.reverse()
     segments = []
-    for seq, snapshot_id, parent, frame, created_at in chain:
+    for seq, snapshot_id, parent, frame, created_at, metadata in chain:
         inputs = tuple(db.execute("SELECT frame, keys FROM inputs WHERE snapshot_seq = ? ORDER BY frame", (seq,)))
         start = rows[parent][3] if parent in rows else (inputs[0][0] if inputs else frame)
-        segments.append(Segment(snapshot_id, parent if parent in rows else None, start, frame, inputs, created_at))
+        made = json.loads(metadata).get("client_time") or _received(created_at)
+        segments.append(Segment(snapshot_id, parent if parent in rows else None, start, frame, inputs, created_at, made))
     db.close()
     return segments
 
@@ -172,13 +188,14 @@ def _state(snapshot: str) -> bytes:
     return zlib.decompress(state)
 
 
-def _replay(job: tuple[Segment, list[int]]) -> tuple[str, str, list[bytes]]:
-    """Play one segment, keeping the frames whose numbers are in `keep`; returns how it went and those frames.
+def _replay(job: tuple[Segment, list[int], int]) -> tuple[str, str, list[bytes], list]:
+    """Play one segment, keeping the frames whose numbers are in `keep`; returns how it went, those frames
+    and, every `sample` frames (0: never), where the player was: (frame, map group, map number, x, y).
 
     The result is "same", "different" (not what the snapshot holds), or "skipped": the start is unknown,
-    so its frames come from nothing (an empty list) and the replay goes on from the snapshot.
+    so its frames and positions come from nothing (empty lists) and the replay goes on from the snapshot.
     """
-    segment, keep = job
+    segment, keep, sample = job
     emu = _worker["play"]
     if segment.parent:
         emu.load_state(_state(segment.parent))
@@ -187,36 +204,61 @@ def _replay(job: tuple[Segment, list[int]]) -> tuple[str, str, list[bytes]]:
     else:
         emu = _worker["play"] = Emulator(_worker["rom"])  # power-on with an empty save, as a new game starts
     if emu.frame != segment.start:
-        return segment.snapshot, "skipped", []
-    changes, keys, wanted, frames = dict(segment.inputs), 0, set(keep), []
+        return segment.snapshot, "skipped", [], []
+    changes, keys, wanted, frames, positions = dict(segment.inputs), 0, set(keep), [], []
     while emu.frame < segment.end:
         keys = changes.get(emu.frame, keys)
         emu.run_frame(keys)
         if emu.frame in wanted:
             frames.append(bytes(emu.framebuffer))
+        if sample and emu.frame % sample == 0 and (position := read_position(emu)) is not None:
+            positions.append((emu.frame, *position))
     check = _worker["check"]
     check.load_state(_state(segment.snapshot))
-    return segment.snapshot, "same" if _ram(emu) == _ram(check) else "different", frames
+    return segment.snapshot, "same" if _ram(emu) == _ram(check) else "different", frames, positions
 
 
 def replay(database: str | Path, rom: str | Path, picks: list[Pick], segments: list[Segment] | None = None,
-           start_state: bytes | None = None, workers: int | None = None, progress=None):
+           start_state: bytes | None = None, workers: int | None = None, progress=None, sample: int = 0):
     """Yield (pick, frame) for the picks, frames as RGBX bytes of WIDTH x HEIGHT, in order; then return how
-    each segment went ("same", "different" or "skipped": a skipped segment yields none of its picks)."""
+    each segment went ("same", "different" or "skipped": a skipped segment yields none of its picks) and,
+    every `sample` frames, where the player was: {snapshot: [(frame, map group, map number, x, y)]}."""
     segments = segments if segments is not None else history(database)
     by_segment: dict[str, list[Pick]] = {}
     for pick in picks:
         by_segment.setdefault(pick.snapshot, []).append(pick)
-    jobs = [(segment, [p.frame for p in by_segment.get(segment.snapshot, [])]) for segment in segments]
-    results = {}
+    jobs = [(segment, [p.frame for p in by_segment.get(segment.snapshot, [])], sample) for segment in segments]
+    results, positions = {}, {}
     with ProcessPoolExecutor(workers or os.cpu_count(), initializer=_init_worker,
                              initargs=(str(rom), str(Path(database).resolve()), start_state)) as pool:
-        for done, (snapshot, outcome, frames) in enumerate(pool.map(_replay, jobs), 1):
-            results[snapshot] = outcome
+        for done, (snapshot, outcome, frames, where) in enumerate(pool.map(_replay, jobs), 1):
+            results[snapshot], positions[snapshot] = outcome, where
             if progress:
                 progress(done, len(jobs), outcome)
             yield from zip(by_segment.get(snapshot, []) if frames else [], frames)
-    return results
+    return results, positions
+
+
+def positions_file(segments: list[Segment], positions: dict, rom: str | Path, every: int) -> dict:
+    """What --positions writes: the samples with the time they happened, and the places of the maps in them.
+
+    A sample's time is interpolated between its segment's start (its parent snapshot) and end."""
+    places = read_places(Rom(rom))
+    made = {s.snapshot: s.made for s in segments}
+    samples, maps = [], set()
+    for segment in segments:
+        length = segment.end - segment.start
+        begin = made.get(segment.parent) or segment.made - length / Emulator.FPS
+        for frame, group, number, x, y in positions.get(segment.snapshot, []):
+            at = begin + (segment.made - begin) * (frame - segment.start) / max(length, 1)
+            samples.append([round(at, 1), group, number, x, y])
+            maps.add((group, number))
+    return {
+        "every_seconds": every / Emulator.FPS,
+        "maps": {f"{g}.{n}": [places[g, n].name, places[g, n].indoors] if (g, n) in places else [f"MAP {g}.{n}", False]
+                 for g, n in sorted(maps)},
+        "samples": samples,
+    }
 
 
 class _FastForward:
@@ -343,12 +385,16 @@ def main() -> None:
     parser.add_argument("--fps", type=float, default=30, help="frames per second of the time-lapse (default: 30)")
     parser.add_argument("--scale", type=int, default=4, help="enlarge the 240x160 picture so many times (default: 4)")
     parser.add_argument("--workers", type=int, help="processes (default: one per CPU)")
-    output = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument("--positions", type=Path, metavar="FILE",
+                        help="also record where the player was, once a second of play, for python -m dpp.stats")
+    output = parser.add_mutually_exclusive_group()
     output.add_argument("--mp4", type=Path, metavar="FILE", help="write an H.264 video (needs ffmpeg)")
     output.add_argument("--gif", type=Path, metavar="FILE", help="write an animated GIF (needs ffmpeg; best short)")
     output.add_argument("--png", type=Path, metavar="DIR", help="write the frames as DIR/000001.png and so on")
     output.add_argument("--raw", metavar="FILE", help="write the frames as raw 240x160 RGBX video ('-': stdout)")
     args = parser.parse_args()
+    if not (args.mp4 or args.gif or args.png or args.raw or args.positions):
+        parser.error("give an output: --mp4, --gif, --png, --raw, or --positions")
 
     segments = history(args.database, args.last)
     if not segments:
@@ -362,7 +408,9 @@ def main() -> None:
 
     if args.gif and len(picks) / args.fps > 30:
         print("  (a GIF of more than half a minute gets big: consider --mp4, or a smaller --length)", file=sys.stderr)
-    if args.mp4:
+    if not (args.mp4 or args.gif or args.png or args.raw):  # positions only
+        picks, fast, output = [], [], None
+    elif args.mp4:
         output = _Mp4(args.mp4, args.fps, args.scale)
     elif args.gif:
         output = _Gif(args.gif, args.fps, args.scale)
@@ -379,7 +427,8 @@ def main() -> None:
             print(f"  segment {done}/{count}: {outcome}, about {(count - done) / rate / 60:.0f} min to go",
                   file=sys.stderr)
 
-    frames = replay(args.database, args.rom, picks, segments, start_state, args.workers, progress)
+    sample = round(Emulator.FPS) if args.positions else 0
+    frames = replay(args.database, args.rom, picks, segments, start_state, args.workers, progress, sample)
     mark = _FastForward() if fast else None
     written = 0
     try:
@@ -388,8 +437,14 @@ def main() -> None:
             output.write(frame if pick.skipped is None else mark(frame))
             written += 1
     except StopIteration as stop:
-        results = stop.value
-    output.close()
+        results, positions = stop.value
+    if output:
+        output.close()
+    if args.positions:
+        recorded = positions_file(segments, positions, args.rom, sample)
+        args.positions.write_text(json.dumps(recorded))
+        print(f"recorded {len(recorded['samples']):,} positions on {len(recorded['maps'])} maps in {args.positions}",
+              file=sys.stderr)
     outcomes = [results[s.snapshot] for s in segments]
     print(f"wrote {written:,} frames; segments the same as their snapshot: {outcomes.count('same')}, "
           f"different: {outcomes.count('different')}, skipped (start unknown): {outcomes.count('skipped')}",

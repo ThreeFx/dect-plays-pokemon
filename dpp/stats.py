@@ -1,6 +1,6 @@
 """Statistics of a DECT plays Pokémon event, from a copy of the server's database, as one HTML report:
 
-    python -m dpp.stats server.sqlite3 -o report.html [--timezone Europe/Berlin]
+    python -m dpp.stats server.sqlite3 -o report.html [--timezone Europe/Berlin] [--positions positions.json]
 
 The database is opened read-only. The report is self-contained (no network): a summary up front, then
 interactive charts, each with a table view. It names no callers, only counts them.
@@ -15,6 +15,10 @@ Definitions:
     keyboard not at all;
   * a crash is a gap of more than a minute over the upload interval between two snapshots, by the time
     the client made them (a late upload is no crash). A deliberate stop leaves the same gap.
+
+With --positions (written by python -m dpp.replay --positions), the report also tells where the player was:
+the time spent in each place the game names, the journey through them, the steps walked, and the tiles
+stood on in the most visited outdoor maps.
 """
 
 from __future__ import annotations
@@ -39,6 +43,9 @@ DURATION_BINS = [("<1", 60), ("1–2", 120), ("2–5", 300), ("5–10", 600), ("
                  (">60", None)]  # minutes
 PRESS_BINS = [("0", 1), ("1–9", 10), ("10–49", 50), ("50–99", 100), ("100–499", 500), ("500+", None)]
 CALLS_PER_CALLER_BINS = [("1", 2), ("2", 3), ("3–5", 6), ("6–10", 11), ("> 10", None)]
+PLACES_SHOWN = 15  # the rest of the places are summed up as one
+MAPS_SHOWN = 4  # outdoor maps with a heatmap of the tiles stood on
+MOST_STEPS_PER_SECOND = 10  # more is no walking: a warp within the map, say
 
 
 def caller_id(uri: str) -> str:
@@ -65,10 +72,56 @@ class _Call:
     presses: int = 0
 
 
-def compute(database: str | Path, tz: str = "UTC", upload_minutes: float = 10) -> dict:
+def _places(positions: dict, zone: ZoneInfo) -> tuple[dict, Counter]:
+    """Where the player was, from python -m dpp.replay --positions; and the steps walked by hour."""
+    every = positions["every_seconds"]
+    maps = {key: (name, indoors) for key, (name, indoors) in positions["maps"].items()}
+    samples = sorted(positions["samples"])
+    indoors_s, outdoors_s, first_seen, tiles = Counter(), Counter(), {}, {}
+    steps_by_hour, steps = Counter(), 0
+    previous = None
+    for at, group, number, x, y in samples:
+        key = f"{group}.{number}"
+        name, indoors = maps.get(key, (f"MAP {key}", False))
+        (indoors_s if indoors else outdoors_s)[name] += every
+        if name not in first_seen:
+            first_seen[name] = at
+        if not indoors:
+            tiles.setdefault(key, Counter())[x, y] += every
+        if previous and previous[1:3] == (group, number) and at - previous[0] <= 2 * every:
+            moved = abs(x - previous[3]) + abs(y - previous[4])
+            if moved <= MOST_STEPS_PER_SECOND * (at - previous[0]):
+                steps += moved
+                hour = datetime.fromtimestamp(at, timezone.utc).astimezone(zone).replace(minute=0, second=0, microsecond=0)
+                steps_by_hour[hour] += moved
+        previous = (at, group, number, x, y)
+
+    totals = Counter(indoors_s) + Counter(outdoors_s)
+    ranked = [name for name, _ in totals.most_common()]
+    time = [{"place": n, "indoors": indoors_s[n], "outdoors": outdoors_s[n]} for n in ranked[:PLACES_SHOWN]]
+    if len(ranked) > PLACES_SHOWN:
+        rest = ranked[PLACES_SHOWN:]
+        time.append({"place": f"{len(rest)} other places", "indoors": sum(indoors_s[n] for n in rest),
+                     "outdoors": sum(outdoors_s[n] for n in rest)})
+    journey = [{"t": datetime.fromtimestamp(at, timezone.utc).astimezone(zone).isoformat(), "place": name, "count": i}
+               for i, (name, at) in enumerate(sorted(first_seen.items(), key=lambda item: item[1]), 1)]
+    busiest = sorted(tiles, key=lambda key: -sum(tiles[key].values()))[:MAPS_SHOWN]
+    names = Counter(maps[key][0] for key in busiest)
+    heatmaps = []
+    for key in busiest:
+        cells = tiles[key]
+        xs, ys = [x for x, _ in cells], [y for _, y in cells]
+        heatmaps.append({"name": maps[key][0] + (f" (map {key})" if names[maps[key][0]] > 1 else ""),
+                         "x0": min(xs), "y0": min(ys), "width": max(xs) - min(xs) + 1, "height": max(ys) - min(ys) + 1,
+                         "seconds": sum(cells.values()), "cells": [[x, y, t] for (x, y), t in sorted(cells.items())]})
+    return {"visited": len(first_seen), "steps": steps, "time": time, "journey": journey, "maps": heatmaps}, steps_by_hour
+
+
+def compute(database: str | Path, tz: str = "UTC", upload_minutes: float = 10, positions: dict | None = None) -> dict:
     """All the report's numbers, as plain data (also what the report embeds).
 
-    upload_minutes is the clients' upload interval (--upload-interval, DPP_UPLOAD_INTERVAL on the Pi).
+    upload_minutes is the clients' upload interval (--upload-interval, DPP_UPLOAD_INTERVAL on the Pi);
+    positions is what python -m dpp.replay --positions wrote, if there is one.
     """
     zone = ZoneInfo(tz)
     db = sqlite3.connect(f"file:{Path(database).resolve()}?mode=ro", uri=True)
@@ -141,6 +194,13 @@ def compute(database: str | Path, tz: str = "UTC", upload_minutes: float = 10) -
                 "minutes": (after - before) / 60}
                for before, after in zip(made, made[1:]) if after - before > limit]
 
+    places, steps_by_hour = _places(positions, zone) if positions else (None, Counter())
+    if places:
+        for row in days:
+            date = datetime.fromisoformat(row["date"])
+            row["steps"] = [None if v is None else steps_by_hour[datetime(date.year, date.month, date.day, h, tzinfo=zone)]
+                            for h, v in enumerate(row["calls"])]
+
     keys = Counter(p["key"] for p in button_presses)
     badges = []
     for snapshot in snapshots:
@@ -185,6 +245,7 @@ def compute(database: str | Path, tz: str = "UTC", upload_minutes: float = 10) -
         "keys": [{"key": key, "button": PHONE_KEYS[key].name if key in PHONE_KEYS else key, "count": count}
                  for key, count in keys.most_common()],
         "badges": badges,
+        "places": places,
     }
 
 
@@ -202,8 +263,11 @@ def main() -> None:
     parser.add_argument("--timezone", default="UTC", help="for the times in the report, e.g. Europe/Berlin")
     parser.add_argument("--upload-interval", type=float, default=10, metavar="MINUTES",
                         help="the clients' upload interval, for telling crashes (default: 10)")
+    parser.add_argument("--positions", type=Path, metavar="FILE",
+                        help="where the player was, from python -m dpp.replay --positions")
     args = parser.parse_args()
-    args.output.write_text(render(compute(args.database, args.timezone, args.upload_interval)))
+    positions = json.loads(args.positions.read_text()) if args.positions else None
+    args.output.write_text(render(compute(args.database, args.timezone, args.upload_interval, positions)))
     print(f"wrote {args.output}")
 
 

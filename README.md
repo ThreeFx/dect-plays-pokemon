@@ -226,6 +226,14 @@ the upload interval between two snapshots, by the time the client made them
 (`--upload-interval`, 10 minutes by default); a deliberate stop leaves the same
 gap.
 
+Where the player was comes from a replay (see below): `dpp.replay --positions
+positions.json` records it once a second of play, and `dpp.stats --positions
+positions.json` adds a part to the report: the time spent in each place the
+game names (PALLET TOWN, ROUTE 1 ...; indoors and outdoors), the journey through
+them, the steps walked per hour, and the tiles stood on in the most visited
+outdoor maps. The place names come from the ROM, found by searching it, so
+either revision of the game works.
+
 ## Replay and time-lapse
 
 `dpp.replay` replays the game from the button presses in a copy of the server's
@@ -247,7 +255,14 @@ The time-lapse spends its time on play: a stretch of 30 seconds or more
 without a button press (`--idle-after`), such as a night, is fast-forwarded
 through in at most a second (`--idle-seconds`), dimmed, with ▶▶. `--length` and `--fps` decide how many frames the play
 gets (or `--every`), `--scale` how much the picture is enlarged. `--mp4` and `--gif` need `ffmpeg`;
-`--png DIR` and `--raw FILE` write the frames for other tools.
+`--png DIR` and `--raw FILE` write the frames for other tools. `--positions
+FILE` records where the player was for the statistics, alone or together with a
+video, so one replay does both:
+
+```sh
+uv run python -m dpp.replay stats.sqlite3 --mp4 timelapse.mp4 --positions positions.json
+uv run python -m dpp.stats stats.sqlite3 --positions positions.json -o report.html --timezone Europe/Berlin
+```
 
 ## Raspberry Pi image
 

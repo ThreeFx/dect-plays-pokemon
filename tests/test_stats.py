@@ -157,3 +157,40 @@ def test_crashes_are_gaps_between_snapshots(tmp_path):
     assert stats["summary"]["crashes"] == 2
     assert [(c["t"][11:19], round(c["minutes"], 2)) for c in stats["crashes"]] == [("00:21:00", 11.02), ("00:32:01", 27.98)]
     assert compute(path, upload_minutes=30)["summary"]["crashes"] == 0
+
+
+def test_where_the_player_was(tmp_path):
+    from datetime import datetime, timezone
+
+    path = _database(tmp_path, [("a" * 32, "sip:1@x", "2026-12-27 10:00:00", "2026-12-27 11:30:00", "")])
+    t0 = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc).timestamp()
+    samples = [
+        [t0 + 0, 3, 0, 5, 5],     # PALLET TOWN, outside
+        [t0 + 1, 3, 0, 5, 6],     # 1 step
+        [t0 + 2, 3, 0, 7, 6],     # 2 steps
+        [t0 + 3, 4, 3, 6, 4],     # into Oak's lab: a new map, no steps
+        [t0 + 4, 4, 3, 6, 5],     # 1 step, indoors
+        [t0 + 5, 3, 19, 10, 30],  # ROUTE 1
+        [t0 + 6, 3, 19, 10, 50],  # 20 tiles in a second: no walking
+        [t0 + 3600, 3, 19, 10, 51],  # an hour later: a gap in the samples, no steps
+        [t0 + 3601, 3, 19, 11, 51],  # 1 step, in the 11:00 hour
+    ]
+    positions = {"every_seconds": 1.0, "samples": samples,
+                 "maps": {"3.0": ["PALLET TOWN", False], "4.3": ["PALLET TOWN", True], "3.19": ["ROUTE 1", False]}}
+    stats = compute(path, positions=positions)
+    places = stats["places"]
+    assert places["visited"] == 2 and places["steps"] == 5
+    assert places["time"] == [{"place": "PALLET TOWN", "indoors": 2.0, "outdoors": 3.0},
+                              {"place": "ROUTE 1", "indoors": 0, "outdoors": 4.0}]
+    assert [(j["place"], j["count"]) for j in places["journey"]] == [("PALLET TOWN", 1), ("ROUTE 1", 2)]
+    assert stats["days"][0]["steps"][10:12] == [4, 1]
+    # Tiles: outdoor maps only, the one with the most time first.
+    assert [m["name"] for m in places["maps"]] == ["ROUTE 1", "PALLET TOWN"]
+    route = places["maps"][0]
+    assert (route["x0"], route["y0"], route["width"], route["height"]) == (10, 30, 2, 22)
+    assert route["cells"] == [[10, 30, 1.0], [10, 50, 1.0], [10, 51, 1.0], [11, 51, 1.0]]
+
+
+def test_without_positions_there_are_no_places(tmp_path):
+    stats = compute(_database(tmp_path, [("a" * 32, "sip:1@x", "2026-12-27 10:00:00", "2026-12-27 10:01:00", "")]))
+    assert stats["places"] is None and "steps" not in stats["days"][0]
