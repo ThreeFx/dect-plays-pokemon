@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DECT plays Pokémon in numbers</title>
+<!-- Written by dpp/stats.py: the numbers are in the "data" script below, everything else draws them. -->
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9; --surface: #ffffff; --text: #191919; --text-2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11, 11, 11, 0.10);
+    --series: #257de0; --series-hover: #1b64be; --wash: rgba(37, 125, 224, 0.10);
+    --none: #efefef; --step-1: #b6d5f8; --step-2: #6aabf1; --step-3: #257de0; --step-4: #1b64be; --step-5: #0e3d7e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --page: #0b0b0b; --surface: #191919; --text: #efefef; --text-2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10);
+      --series: #338ced; --series-hover: #6aabf1; --wash: rgba(51, 140, 237, 0.14);
+      --none: #2a2a2a; --step-1: #0e3d7e; --step-2: #1757ac; --step-3: #2370cd; --step-4: #519ced; --step-5: #9dc8f7;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --text: #efefef; --text-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10);
+    --series: #338ced; --series-hover: #6aabf1; --wash: rgba(51, 140, 237, 0.14);
+    --none: #2a2a2a; --step-1: #0e3d7e; --step-2: #1757ac; --step-3: #2370cd; --step-4: #519ced; --step-5: #9dc8f7;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  h2 { font-size: 1rem; margin: 0; }
+  .sub { color: var(--text-2); margin: 0 0 24px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .kpi .label { color: var(--text-2); font-size: .85rem; }
+  .kpi .value { font-size: 1.7rem; font-weight: 600; line-height: 1.25; white-space: nowrap; }
+  .kpi .note { color: var(--text-2); font-size: .8rem; }
+  .notes { color: var(--text-2); font-size: .85rem; margin: 0 0 28px; }
+  section { margin-bottom: 12px; }
+  .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .pair section { margin: 0; }
+  .caption { color: var(--text-2); font-size: .85rem; margin: 2px 0 12px; }
+  svg { display: block; width: 100%; overflow: visible; }
+  svg text { fill: var(--text-2); font: 12px system-ui, -apple-system, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+  svg .value-label { fill: var(--text); }
+  .grid line { stroke: var(--grid); stroke-width: 1; }
+  .axis { stroke: var(--axis); stroke-width: 1; }
+  .bar { fill: var(--series); }
+  .hit:hover + .bar, .hit:focus + .bar, .bar.active { fill: var(--series-hover); }
+  .hit { fill: transparent; cursor: default; }
+  .hit:focus { outline: none; }
+  .line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .area { fill: var(--wash); }
+  .dot { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
+  .crosshair { stroke: var(--axis); stroke-width: 1; }
+  #tooltip { position: fixed; pointer-events: none; z-index: 10; display: none; background: var(--surface);
+             border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; box-shadow: 0 4px 16px rgba(0,0,0,.12);
+             font-size: .85rem; white-space: nowrap; }
+  #tooltip strong { display: block; font-size: 1rem; }
+  #tooltip span { color: var(--text-2); }
+  details { margin-top: 12px; }
+  summary { color: var(--text-2); font-size: .85rem; cursor: pointer; }
+  table { border-collapse: collapse; margin-top: 8px; font-size: .85rem; }
+  th, td { text-align: left; padding: 3px 16px 3px 0; border-bottom: 1px solid var(--grid); }
+  th { color: var(--text-2); font-weight: 500; }
+  td.number { text-align: right; font-variant-numeric: tabular-nums; }
+  .scroll { max-height: 320px; overflow: auto; }
+  .empty { color: var(--text-2); }
+  .cell:hover, .cell:focus { stroke: var(--text); stroke-width: 1.5; outline: none; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; color: var(--text-2); font-size: .8rem; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+  .notes details { margin-top: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>DECT plays Pokémon in numbers</h1>
+  <p class="sub" id="period"></p>
+  <div class="kpis" id="kpis"></div>
+  <div class="notes" id="notes"></div>
+
+  <section class="card" id="calls-per-hour"><h2>Calls per hour</h2><p class="caption">Calls that started in each hour, a row per day.</p></section>
+  <section class="card" id="presses-per-hour"><h2>Button presses per hour</h2><p class="caption">Keys that reached the game, a row per day.</p></section>
+  <section class="card" id="peak-per-hour"><h2>Callers on the line at once</h2><p class="caption">The most at the same time in each hour.</p></section>
+  <div class="pair">
+    <section class="card" id="durations"><h2>How long calls lasted</h2><p class="caption">Calls that ended, by length in minutes.</p></section>
+    <section class="card" id="presses-per-call"><h2>Button presses per call</h2><p class="caption">Number of calls with so many presses.</p></section>
+  </div>
+  <div class="pair">
+    <section class="card" id="calls-per-caller"><h2>Calls per caller</h2><p class="caption">Number of callers who called so often.</p></section>
+    <section class="card" id="keys"><h2>Keys pressed</h2><p class="caption">The phone key and the button it presses.</p></section>
+  </div>
+  <section class="card" id="badges"><h2>Badges over time</h2><p class="caption">Gym badges in the game, from the snapshots.</p></section>
+</main>
+<div id="tooltip" role="tooltip"><strong></strong><span></span></div>
+
+<script type="application/json" id="data">/*DATA*/null</script>
+<script>
+"use strict";
+const stats = JSON.parse(document.getElementById("data").textContent);
+const SVG = "http://www.w3.org/2000/svg";
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// ---- formatting ---------------------------------------------------------------
+const number = (n, digits = 0) => n.toLocaleString("en", {maximumFractionDigits: digits, minimumFractionDigits: digits});
+const compact = n => n >= 10000 ? number(n / 1000, n >= 100000 ? 0 : 1) + "K" : number(n);
+function duration(seconds) {
+  let s = Math.round(seconds), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  s %= 60;
+  return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
+}
+// Times arrive as ISO strings in the report's time zone; read them as written, not in the viewer's zone.
+const day = iso => `${+iso.slice(8, 10)} ${MONTHS[+iso.slice(5, 7) - 1]}`;
+const clock = iso => iso.slice(11, 16);
+
+// ---- building blocks -------------------------------------------------------------
+function el(name, attributes = {}, parent = null) {
+  const node = document.createElementNS(SVG, name);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  if (parent) parent.appendChild(node);
+  return node;
+}
+function text(parent, x, y, content, attributes = {}) {
+  const node = el("text", {x, y, ...attributes}, parent);
+  node.textContent = content;
+  return node;
+}
+const tooltip = document.getElementById("tooltip");
+function showTip(event, value, label) {
+  tooltip.querySelector("strong").textContent = value;
+  tooltip.querySelector("span").textContent = label;
+  tooltip.style.display = "block";
+  const box = tooltip.getBoundingClientRect();
+  let x = event.clientX + 14, y = event.clientY - box.height - 10;
+  if (event.clientX === undefined) {  // keyboard focus: next to the mark
+    const mark = event.target.getBoundingClientRect();
+    x = mark.right + 8; y = mark.top;
+  }
+  tooltip.style.left = Math.min(x, innerWidth - box.width - 8) + "px";
+  tooltip.style.top = Math.max(8, y) + "px";
+}
+const hideTip = () => { tooltip.style.display = "none"; };
+
+// A y-scale for counts: a round step giving at most 5 intervals, whole numbers only.
+function scale(max) {
+  max = Math.max(max, 1);
+  const power = 10 ** Math.floor(Math.log10(max / 5));
+  const step = Math.max(1, [1, 2, 2.5, 5, 10].map(s => s * power).find(s => max / s <= 5));
+  const top = Math.ceil(max / step) * step, ticks = [];
+  for (let t = 0; t <= top; t += step) ticks.push(t);
+  return {top, ticks};
+}
+
+function table(section, headers, rows) {
+  const details = document.createElement("details"), summary = document.createElement("summary");
+  summary.textContent = "Table";
+  const wrap = document.createElement("div"), tab = document.createElement("table");
+  wrap.className = "scroll";
+  const head = tab.insertRow();
+  headers.forEach(h => { const th = document.createElement("th"); th.textContent = h; head.appendChild(th); });
+  rows.forEach(row => {
+    const tr = tab.insertRow();
+    row.forEach((cell, i) => { const td = tr.insertCell(); td.textContent = cell; if (i) td.className = "number"; });
+  });
+  wrap.appendChild(tab);
+  details.append(summary, wrap);
+  section.appendChild(details);
+}
+
+// Columns from one baseline; items: {label, value, tip, tick} - tick is the axis label to print, if any.
+// tickGap: the least room between axis labels; a time axis leaves labels out to keep it, other axes
+// shrink a label that would touch its neighbour and only leave it out if it still does not fit.
+function columns(section, items, {height = 220, valueFormat = number, tickGap = 3, timeAxis = false} = {}) {
+  const width = Math.max(section.clientWidth - 40, 280), left = 44, bottom = 28, top = 8;
+  const svg = el("svg", {viewBox: `0 0 ${width} ${height}`, role: "img"});
+  section.appendChild(svg);  // in the page already, so that labels can be measured
+  const plotW = width - left - 8, plotH = height - top - bottom;
+  const {top: maxValue, ticks} = scale(Math.max(...items.map(i => i.value)));
+  const y = v => top + plotH - v / maxValue * plotH;
+  const grid = el("g", {class: "grid"}, svg);
+  for (const t of ticks) {
+    el("line", {x1: left, x2: width - 8, y1: y(t), y2: y(t)}, grid);
+    text(svg, left - 8, y(t) + 4, compact(t), {"text-anchor": "end"});
+  }
+  const band = plotW / items.length, barW = Math.min(24, Math.max(1, band - 2));
+  let lastRight = -Infinity;
+  items.forEach((item, i) => {
+    const cx = left + band * i + band / 2, h = y(0) - y(item.value), x = cx - barW / 2;
+    const hit = el("rect", {class: "hit", x: left + band * i, y: top, width: band, height: plotH, tabindex: 0,
+                            "aria-label": `${item.tip}: ${valueFormat(item.value)}`}, svg);
+    if (item.value > 0) {
+      const r = Math.min(4, barW / 2, h);  // rounded data-end, square at the baseline
+      el("path", {class: "bar", d: `M${x},${y(0)} V${y(item.value) + r} Q${x},${y(item.value)} ${x + r},${y(item.value)}
+                   H${x + barW - r} Q${x + barW},${y(item.value)} ${x + barW},${y(item.value) + r} V${y(0)} Z`}, svg);
+    } else {
+      el("g", {class: "bar"}, svg);  // keeps the hover pairing (hit + bar) for empty columns
+    }
+    for (const type of ["pointermove", "focus"]) hit.addEventListener(type, e => showTip(e, valueFormat(item.value), item.tip));
+    for (const type of ["pointerleave", "blur"]) hit.addEventListener(type, hideTip);
+    if (item.tick) {
+      const label = text(svg, cx, height - 8, item.tick, {"text-anchor": "middle"});
+      const fits = () => cx - label.getComputedTextLength() / 2 >= lastRight + tickGap;
+      if (!fits() && !timeAxis) label.style.fontSize = "10px";
+      if (fits()) lastRight = cx + label.getComputedTextLength() / 2;
+      else label.remove();
+    }
+  });
+  el("line", {class: "axis", x1: left, x2: width - 8, y1: y(0), y2: y(0)}, svg);
+}
+
+// Ranked horizontal bars, largest first, with the value at the tip.
+function bars(section, items) {
+  const width = Math.max(section.clientWidth - 40, 280), row = 30, left = 96, right = 64;
+  const height = items.length * row + 4;
+  const svg = el("svg", {viewBox: `0 0 ${width} ${height}`, role: "img"});
+  const max = Math.max(...items.map(i => i.value), 1), plotW = width - left - right;
+  items.forEach((item, i) => {
+    const y = i * row + 4, w = Math.max(item.value / max * plotW, item.value ? 2 : 0), barH = 18, r = Math.min(4, w);
+    text(svg, 0, y + 13, item.label);
+    const hit = el("rect", {class: "hit", x: 0, y: y - 4, width, height: row, tabindex: 0,
+                            "aria-label": `${item.label}: ${number(item.value)}`}, svg);
+    el("path", {class: "bar", d: `M${left},${y} H${left + w - r} Q${left + w},${y} ${left + w},${y + r}
+                 V${y + barH - r} Q${left + w},${y + barH} ${left + w - r},${y + barH} H${left} Z`}, svg);
+    text(svg, left + w + 6, y + 13, number(item.value), {class: "value-label"});
+    for (const type of ["pointermove", "focus"]) hit.addEventListener(type, e => showTip(e, number(item.value), item.label));
+    for (const type of ["pointerleave", "blur"]) hit.addEventListener(type, hideTip);
+  });
+  section.appendChild(svg);
+}
+
+// A step line over time with a crosshair; points: {t (ISO), value}, held until the next one and to `end`.
+function steps(section, points, end, {height = 200, maxValue, valueFormat = number, tipLabel}) {
+  const width = Math.max(section.clientWidth - 40, 280), left = 44, bottom = 28, top = 8;
+  const svg = el("svg", {viewBox: `0 0 ${width} ${height}`, role: "img"});
+  const plotW = width - left - 8, plotH = height - top - bottom;
+  const t0 = Date.parse(points[0].t), t1 = Math.max(Date.parse(end), t0 + 1);
+  const x = t => left + (Date.parse(t) - t0) / (t1 - t0) * plotW, y = v => top + plotH - v / maxValue * plotH;
+  const grid = el("g", {class: "grid"}, svg);
+  for (const t of scale(maxValue).ticks) {
+    el("line", {x1: left, x2: width - 8, y1: y(t), y2: y(t)}, grid);
+    text(svg, left - 8, y(t) + 4, number(t), {"text-anchor": "end"});
+  }
+  let d = `M${x(points[0].t)},${y(points[0].value)}`;
+  points.slice(1).forEach(p => { d += ` H${x(p.t)} V${y(p.value)}`; });
+  d += ` H${x(end)}`;
+  el("path", {class: "area", d: `${d} V${y(0)} H${x(points[0].t)} Z`}, svg);
+  el("path", {class: "line", d}, svg);
+  el("line", {class: "axis", x1: left, x2: width - 8, y1: y(0), y2: y(0)}, svg);
+  const last = points[points.length - 1];
+  el("circle", {class: "dot", cx: x(end), cy: y(last.value), r: 4}, svg);
+  text(svg, Math.min(x(end) + 8, width - 8), y(last.value) - 8, valueFormat(last.value),
+       {class: "value-label", "text-anchor": x(end) + 40 > width ? "end" : "start"});
+  text(svg, left, height - 8, `${day(points[0].t)} ${clock(points[0].t)}`);
+  text(svg, width - 8, height - 8, `${day(end)} ${clock(end)}`, {"text-anchor": "end"});
+  const cross = el("line", {class: "crosshair", y1: top, y2: top + plotH, visibility: "hidden"}, svg);
+  const hit = el("rect", {class: "hit", x: left, y: top, width: plotW, height: plotH}, svg);
+  hit.addEventListener("pointermove", e => {
+    const box = svg.getBoundingClientRect(), at = (e.clientX - box.left) / box.width * width;
+    const when = t0 + (at - left) / plotW * (t1 - t0);
+    const point = [...points].reverse().find(p => Date.parse(p.t) <= when) || points[0];
+    cross.setAttribute("x1", at); cross.setAttribute("x2", at); cross.setAttribute("visibility", "visible");
+    showTip(e, valueFormat(point.value), `${tipLabel} since ${day(point.t)} ${clock(point.t)}`);
+  });
+  hit.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
+  section.appendChild(svg);
+}
+
+// Days × hours, the value as one of a few blue steps; days: [{date, [key]: [24 × count or null]}].
+function heatmap(section, days, key, unit) {
+  const width = Math.max(section.clientWidth - 40, 280), narrow = width < 500, left = narrow ? 48 : 96, top = 20, gap = 2;
+  const cellW = (width - left) / 24, cellH = Math.min(28, Math.max(18, cellW));
+  const height = top + days.length * cellH;
+  const svg = el("svg", {viewBox: `0 0 ${width} ${height}`, role: "img"});
+  section.appendChild(svg);
+  // Up to 5 steps, each about a fifth of the hours with presses (press counts are lopsided: equal-width
+  // steps would put nearly every hour in the first), the bounds rounded to two significant digits.
+  const values = days.flatMap(d => d[key]).filter(v => v > 0).sort((a, b) => a - b);
+  const round = v => { const p = 10 ** Math.max(0, Math.floor(Math.log10(v)) - 1); return Math.round(v / p) * p; };
+  const bounds = [];  // the upper bound of each step but the last
+  for (const q of [0.2, 0.4, 0.6, 0.8]) {
+    const b = values.length ? round(values[Math.floor(q * (values.length - 1))]) : 0;
+    if (b >= 1 && b < (values[values.length - 1] || 0) && !bounds.includes(b)) bounds.push(b);
+  }
+  const maxValue = values[values.length - 1] || 0, classes = values.length ? bounds.length + 1 : 0;
+  const step = v => v === 0 ? 0 : 1 + bounds.filter(b => v > b).length;
+  const colour = i => i === 0 ? "var(--none)" : `var(--step-${Math.round(1 + (i - 1) * 4 / Math.max(classes - 1, 1))})`;
+  const every = cellW < 20 ? 6 : 3;
+  for (let h = 0; h < 24; h += every) text(svg, left + h * cellW + cellW / 2, 12, String(h).padStart(2, "0"), {"text-anchor": "middle"});
+  days.forEach((d, row) => {
+    const y = top + row * cellH, iso = d.date + "T00:00";
+    text(svg, 0, y + cellH / 2 + 4, narrow ? day(iso) : `Day ${row} · ${day(iso)}`);
+    d[key].forEach((v, h) => {
+      if (v === null) return;  // outside the data
+      const cell = el("rect", {class: "cell", x: left + h * cellW + gap / 2, y: y + gap / 2, width: cellW - gap,
+                               height: cellH - gap, rx: 3, fill: colour(step(v))}, svg);
+      const label = `${day(iso)}, ${String(h).padStart(2, "0")}:00–${String((h + 1) % 24).padStart(2, "0")}:00`;
+      cell.addEventListener("pointermove", e => showTip(e, `${number(v)} ${unit}`, label));
+      cell.addEventListener("pointerleave", hideTip);
+    });
+  });
+  const legend = document.createElement("div");
+  legend.className = "legend";
+  const entries = [["none", 0]];
+  const lows = [1, ...bounds.map(b => b + 1)], highs = [...bounds, maxValue];
+  for (let i = 1; i <= classes; i++) {
+    entries.push([lows[i - 1] === highs[i - 1] ? compact(highs[i - 1]) : `${compact(lows[i - 1])}–${compact(highs[i - 1])}`, i]);
+  }
+  for (const [label, i] of entries) {
+    const item = document.createElement("span"), swatch = document.createElement("i");
+    swatch.style.background = colour(i);
+    item.append(swatch, document.createTextNode(label));
+    legend.appendChild(item);
+  }
+  section.appendChild(legend);
+}
+
+// ---- the report -------------------------------------------------------------------
+function render() {
+  document.querySelectorAll("section svg, section details, section .legend").forEach(node => node.remove());
+  if (stats.empty) {
+    document.getElementById("kpis").textContent = "No calls in this database.";
+    document.querySelectorAll("section, .pair").forEach(node => { node.style.display = "none"; });
+    return;
+  }
+  const s = stats.summary, hours = stats.hours, zone = stats.timezone;
+  document.getElementById("period").textContent =
+    `${day(stats.first)} ${clock(stats.first)} to ${day(stats.last)} ${clock(stats.last)} (${zone})`;
+
+  const kpis = document.getElementById("kpis");
+  kpis.replaceChildren();
+  [["Calls", number(s.calls)],
+   ["Unique callers", number(s.callers)],
+   ["Total call time", duration(s.total_seconds)],
+   ["Longest call", duration(s.longest_seconds)],
+   ["Average call", duration(s.average_seconds)],
+   ["Button presses", number(s.presses)],
+   ["Most presses in a call", number(s.most_presses)],
+   ["Average presses per call", number(s.average_presses, 1)],
+   ["Most callers at once", number(s.peak_on_line)],
+   ["Crashes", number(s.crashes)]].forEach(([label, value]) => {
+    const tile = document.createElement("div"), l = document.createElement("div"), v = document.createElement("div");
+    tile.className = "card kpi"; l.className = "label"; v.className = "value";
+    l.textContent = label; v.textContent = value;
+    tile.append(l, v);
+    kpis.appendChild(tile);
+  });
+  const notes = [`Call times count the ${number(s.ended_calls)} calls that ended`];
+  if (s.lost_calls) notes.push(`${number(s.lost_calls)} of them lost, ending with the last thing heard from them`);
+  if (s.open_calls) notes.push(`${number(s.open_calls)} still open`);
+  notes.push(`${number(s.other_keys)} keys without a button and ${number(s.refused)} refused presses are not button presses`);
+  notes.push(`crashes are gaps of more than ${number(stats.upload_minutes + 1)} minutes between snapshots, ` +
+             `which a deliberate stop (shutdown, update, a night off) leaves too`);
+  const notesBox = document.getElementById("notes"), sentence = document.createElement("p");
+  sentence.textContent = notes.join("; ") + ".";
+  sentence.style.margin = "0";
+  notesBox.replaceChildren(sentence);
+  if (stats.crashes.length) {
+    table(notesBox, ["Last snapshot", "Gap until the next"], stats.crashes.map(c => [`${day(c.t)} ${clock(c.t)}`, duration(c.minutes * 60)]));
+    notesBox.querySelector("summary").textContent = "Crash times";
+  }
+
+  // Time axes: one label per day where the bars are dense, else every few hours.
+  const every = hours.length > 48 ? 0 : hours.length > 12 ? 6 : 1;
+  const hourItems = key => hours.map((h, i) => ({
+    value: h[key], tip: `${day(h.t)} ${clock(h.t)}–${String((+h.t.slice(11, 13) + 1) % 24).padStart(2, "0")}:00`,
+    tick: every ? (+h.t.slice(11, 13) % every === 0 ? (i === 0 || h.t.slice(11, 13) === "00" ? day(h.t) : clock(h.t)) : "")
+                : (i === 0 || h.t.slice(11, 13) === "00" ? day(h.t) : ""),
+  }));
+  const hourRows = key => hours.map(h => [`${day(h.t)} ${clock(h.t)}`, number(h[key])]);
+  for (const [id, key, header] of [["peak-per-hour", "peak", "Callers at once"]]) {
+    const section = document.getElementById(id);
+    columns(section, hourItems(key), {timeAxis: true, tickGap: 16});
+    table(section, ["Hour", header], hourRows(key));
+  }
+  for (const [id, key, unit, header] of [["calls-per-hour", "calls", "calls", "Calls"],
+                                         ["presses-per-hour", "presses", "presses", "Button presses"]]) {
+    const section = document.getElementById(id);
+    heatmap(section, stats.days, key, unit);
+    table(section, ["Hour", header], stats.days.flatMap((d, row) => d[key].flatMap((v, h) =>
+      v === null ? [] : [[`Day ${row} · ${day(d.date + "T00")} ${String(h).padStart(2, "0")}:00`, number(v)]])));
+  }
+  for (const [id, key, unit, header] of [["durations", "durations", "calls", "Length"],
+                                         ["presses-per-call", "presses_per_call", "calls", "Presses"],
+                                         ["calls-per-caller", "calls_per_caller", "callers", "Calls"]]) {
+    const section = document.getElementById(id);
+    columns(section, stats[key].map(b => ({value: b.count, tip: `${b.label} (${unit})`, tick: b.label})), {height: 200});
+    table(section, [header, unit[0].toUpperCase() + unit.slice(1)], stats[key].map(b => [b.label, number(b.count)]));
+  }
+  const keys = document.getElementById("keys");
+  if (stats.keys.length) {
+    bars(keys, stats.keys.map(k => ({label: `${k.key} · ${k.button}`, value: k.count})));
+    table(keys, ["Key", "Presses"], stats.keys.map(k => [`${k.key} · ${k.button}`, number(k.count)]));
+  }
+  const badges = document.getElementById("badges");
+  if (stats.badges.length) {
+    steps(badges, stats.badges.map(b => ({t: b.t, value: b.badges})), stats.last, {maxValue: 8, tipLabel: "badges"});
+    table(badges, ["Since", "Badges"], stats.badges.map(b => [`${day(b.t)} ${clock(b.t)}`, `${b.badges}/8`]));
+  } else {
+    badges.style.display = "none";
+  }
+}
+render();
+let resizing;
+addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(render, 150); });
+</script>
+</body>
+</html>

@@ -201,6 +201,31 @@ there).
 
 Logs: `journalctl -u dpp-server`, `journalctl -u caddy`.
 
+## Statistics
+
+`dpp.stats` turns a copy of the server's database into one HTML report: the
+headline numbers (calls, unique callers, call times, button presses, crashes),
+then interactive charts: calls and button presses per hour as grids of days by
+hours, the most callers on the line per hour, call lengths, presses per call,
+repeat callers, the keys pressed and the badges won. Every
+chart has a table view; the file needs no network and names no callers.
+
+```sh
+# on the server: a consistent copy while it runs
+python3 -c "import sqlite3; sqlite3.connect('/var/lib/dpp-server/server.sqlite3').backup(sqlite3.connect('/root/stats.sqlite3'))"
+# anywhere with this repository
+uv run python -m dpp.stats stats.sqlite3 -o report.html --timezone Europe/Berlin
+```
+
+A caller is the part of the SIP URI before the `@`, so the same number through
+different servers counts once. Call times count the calls that ended (a lost
+call ends with the last thing heard from it). Button presses are the keys that
+reached the game; keys without a button and refused presses are counted apart,
+the client's keyboard not at all. A crash is a gap of more than a minute over
+the upload interval between two snapshots, by the time the client made them
+(`--upload-interval`, 10 minutes by default); a deliberate stop leaves the same
+gap.
+
 ## Raspberry Pi image
 
 ```sh
