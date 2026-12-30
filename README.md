@@ -226,6 +226,29 @@ the upload interval between two snapshots, by the time the client made them
 (`--upload-interval`, 10 minutes by default); a deliberate stop leaves the same
 gap.
 
+## Replay and time-lapse
+
+`dpp.replay` replays the game from the button presses in a copy of the server's
+database (with the ROM) and turns it into a time-lapse:
+
+```sh
+uv run python -m dpp.replay stats.sqlite3 --mp4 timelapse.mp4               # 3 minutes at 30 fps
+uv run python -m dpp.replay stats.sqlite3 --gif highlights.gif --length 15 --scale 2
+```
+
+It follows the snapshots from the most recent one back to where the game began
+(left-behind branches of a rollback are not part of it) and replays each
+stretch from the state it started in, the first from power-on, as a new game
+starts; `--start-state` gives the state file if the game began from one. Every
+stretch is checked against the snapshot it leads to; one that comes out
+different is reported, and the replay goes on from the stored snapshot. The
+stretches are replayed in parallel, about 5,000 frames a second on four cores.
+The time-lapse spends its time on play: a stretch of 30 seconds or more
+without a button press (`--idle-after`), such as a night, is fast-forwarded
+through in at most a second (`--idle-seconds`), dimmed, with ▶▶. `--length` and `--fps` decide how many frames the play
+gets (or `--every`), `--scale` how much the picture is enlarged. `--mp4` and `--gif` need `ffmpeg`;
+`--png DIR` and `--raw FILE` write the frames for other tools.
+
 ## Raspberry Pi image
 
 ```sh
